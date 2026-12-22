@@ -37,3 +37,16 @@ V vent, T sabotage, M mute, Tab map. Touch: left stick + drag the right side.
 ## Notes
 Characters and sounds are original (synthesised), not Among Us assets.
 Not included yet: door-closing sabotage, cameras/admin table, reconnecting mid-game, accounts.
+
+## v2 features
+- **Door sabotage** (impostors): close doors for 10 s (25 s cooldown); doors open during meetings.
+- **Cameras** (Security console) and **Admin table** (see which rooms are occupied).
+- **Rejoin**: reconnect within 90 s after a disconnect and keep your role/tasks (auto on refresh).
+- **Cosmetics**: hats and pets, chosen in the lobby.
+- **Views**: press `C` (or the 👁 button) to cycle 3rd person / 1st person / top view.
+- **Settings before creating a room**: player speed, impostor count, max players, public/private.
+- **Public games list**, host kick (IP ban), lobby chat, quick-chat chips in meetings.
+- **All devices**: touch joystick + buttons on phones/tablets, ☰ Menu, graphics quality toggle, fullscreen.
+- **Map**: tap/click the minimap to open the full map with room names.
+
+Run the rules test with `node test/sim.mjs`.

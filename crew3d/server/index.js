@@ -28,6 +28,7 @@ app.get('/api/ice', (_q, r) => {
   try { if (process.env.ICE_SERVERS) ice = JSON.parse(process.env.ICE_SERVERS); } catch { /* keep default */ }
   r.json({ iceServers: ice });
 });
+app.get('/api/rooms', (_q, r) => r.json([...rooms.values()].filter((x) => x.public && x.phase === 'lobby' && x.players.size < x.settings.maxPlayers).slice(0, 30).map((x) => ({ code: x.code, players: x.players.size, max: x.settings.maxPlayers, host: (x.players.get(x.hostId) || {}).name || '?' }))));
 
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 });
@@ -41,7 +42,8 @@ function newCode() {
   }
 }
 
-wss.on('connection', (ws) => {
+wss.on('connection', (ws, req) => {
+  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
   let room = null, me = null;
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
@@ -52,22 +54,30 @@ wss.on('connection', (ws) => {
     if (!m || typeof m.t !== 'string') return;
 
     if (!room) {
+      if (m.t === 'rejoin') {
+        const r = rooms.get(String(m.code || '').toUpperCase());
+        const p = r && [...r.players.values()].find((q) => q.token === m.token && !q.left);
+        if (!p) return ws.send(JSON.stringify({ t: 'norejoin' }));
+        if (p.ws && p.ws.readyState === 1) { const old = p.ws; p.ws = null; try { old.close(); } catch {} }
+        room = r; me = p; r.rejoin(p, ws); return;
+      }
       if (m.t === 'create' || m.t === 'join') {
         let r;
         if (m.t === 'create') {
           if (rooms.size > 300) return err('Server is busy, try again later.');
           const code = newCode();
           r = new Room(code, nav, mapData, (rm) => rooms.delete(rm.code));
+          r.applySettings(m.settings);
           rooms.set(code, r);
         } else {
           r = rooms.get(String(m.code || '').toUpperCase().trim());
           if (!r) return err('Room not found. Check the code.');
         }
-        const res = r.addPlayer(ws, m.name);
+        const res = r.addPlayer(ws, m.name, ip);
         if (res.error) { if (m.t === 'create') rooms.delete(r.code); return err(res.error); }
         room = r; me = res.p;
         const peers = room.list.filter((q) => q.id !== me.id).map((q) => q.id);
-        ws.send(JSON.stringify({ t: 'joined', id: me.id, code: room.code, peers, x: me.x, z: me.z }));
+        ws.send(JSON.stringify({ t: 'joined', id: me.id, code: room.code, token: me.token, peers, x: me.x, z: me.z }));
         room.broadcast(room.lobbyMsg());
       }
       return;
@@ -88,13 +98,18 @@ wss.on('connection', (ws) => {
       case 'fix': room.onFix(me, m.k, m.s); break;
       case 'hold': room.onHold(me, m.k, m.s, !!m.on); break;
       case 'vote': room.onVote(me, m.target); break;
+      case 'cosmetic': room.setCosmetic(me, m.hat, m.pet); break;
+      case 'kick': room.kick(me, m.id); break;
+      case 'doors': room.onDoors(me, m.room); break;
+      case 'cams': room.onCams(me, !!m.on); break;
+      case 'admin': room.onAdmin(me); break;
       case 'chat': room.onChat(me, m.text); break;
       case 'rtc': room.relay(me, m.to, m.data); break;
       default: break;
     }
   });
 
-  ws.on('close', () => { if (room && me) room.removePlayer(me); });
+  ws.on('close', () => { if (room && me && me.ws === ws) room.removePlayer(me); });
   ws.on('error', () => {});
 });
 

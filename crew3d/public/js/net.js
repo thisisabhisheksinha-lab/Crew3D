@@ -7,7 +7,7 @@ export class Net {
       const ws = this.ws = new WebSocket(`${proto}://${location.host}/ws`);
       ws.onopen = () => resolve();
       ws.onerror = () => reject(new Error('Could not reach the game server.'));
-      ws.onclose = () => { this.onclose && this.onclose(); };
+      ws.onclose = () => { if (this.ws === ws && this.onclose) this.onclose(); };
       ws.onmessage = (ev) => {
         let d; try { d = JSON.parse(ev.data); } catch { return; }
         const fns = this.h[d.t]; if (fns) for (const f of fns) f(d);

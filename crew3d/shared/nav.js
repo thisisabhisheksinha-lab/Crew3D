@@ -14,6 +14,7 @@ export class Nav {
     const n = this.m.W * this.m.H;
     this.walk = unpack(data.nav.walk, n);
     this.los = unpack(data.nav.los, n);
+    this.door = new Uint8Array(n);   // dynamic overlay: 1 = closed door cell
     this.S = this.m.S;
     // world bounds (used for ghosts)
     this.minX = (this.m.X0 - this.m.CX) * this.S;
@@ -21,6 +22,15 @@ export class Nav {
     this.maxZ = -(this.m.Y0 - this.m.CY) * this.S;
     this.minZ = -(this.m.Y0 + this.m.H * this.m.CELL - this.m.CY) * this.S;
   }
+  // per-room view: shares the static grids, owns its own door overlay
+  fork() { const f = Object.create(this); f.door = new Uint8Array(this.door.length); return f; }
+  // rect = [cx, cz, hx, hz] in world units
+  setDoor(rect, closed) {
+    const [cx, cz, hx, hz] = rect; const W = this.m.W;
+    const c0 = this.col(cx - hx), c1 = this.col(cx + hx), r0 = this.row(cz + hz), r1 = this.row(cz - hz);
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) if (c >= 0 && r >= 0 && c < W && r < this.m.H) this.door[r * W + c] = closed ? 1 : 0;
+  }
+  inRect(x, z, rect) { return Math.abs(x - rect[0]) <= rect[2] && Math.abs(z - rect[1]) <= rect[3]; }
   col(x) { return Math.floor((x / this.S + this.m.CX - this.m.X0) / this.m.CELL); }
   row(z) { return Math.floor((this.m.CY - z / this.S - this.m.Y0) / this.m.CELL); }
   cellX(c) { return ((this.m.X0 + (c + 0.5) * this.m.CELL) - this.m.CX) * this.S; }
@@ -30,7 +40,7 @@ export class Nav {
     if (c < 0 || r < 0 || c >= this.m.W || r >= this.m.H) return -1;
     return r * this.m.W + c;
   }
-  walkable(x, z) { const i = this.idx(x, z); return i >= 0 && this.walk[i] === 1; }
+  walkable(x, z) { const i = this.idx(x, z); return i >= 0 && this.walk[i] === 1 && this.door[i] === 0; }
   inBounds(x, z) { return x > this.minX && x < this.maxX && z > this.minZ && z < this.maxZ; }
   // true if the straight line between two points is not blocked by a wall
   losClear(x0, z0, x1, z1) {
@@ -41,7 +51,7 @@ export class Nav {
     for (let i = 1; i < n; i++) {
       const t = i / n;
       const k = this.idx(x0 + dx * t, z0 + dz * t);
-      if (k < 0 || this.los[k] === 1) return false;
+      if (k < 0 || this.los[k] === 1 || this.door[k] === 1) return false;
     }
     return true;
   }
@@ -63,7 +73,7 @@ export class Nav {
           if (Math.max(Math.abs(dr), Math.abs(dc)) !== rad) continue;
           const c = c0 + dc, r = r0 + dr;
           if (c < 0 || r < 0 || c >= this.m.W || r >= this.m.H) continue;
-          if (this.walk[r * this.m.W + c]) return [this.cellX(c), this.cellZ(r)];
+          if (this.walk[r * this.m.W + c] && !this.door[r * this.m.W + c]) return [this.cellX(c), this.cellZ(r)];
         }
       }
     }
@@ -73,6 +83,9 @@ export class Nav {
 
 export const CONST = {
   MAX_PLAYERS: 12,
+  HATS: ['None','Cap','Top hat','Crown','Party hat','Propeller','Cowboy','Horns','Halo'],
+  PETS: ['None','Orb','Cube drone','Blob','Mini bot','Star'],
+  CAM_RADIUS: 10,
   BASE_SPEED: 4.2,        // units / second
   USE_RANGE: 2.6,
   KILL_RANGE: 2.8,

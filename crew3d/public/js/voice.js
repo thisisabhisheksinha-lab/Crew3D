@@ -7,6 +7,7 @@ export class Voice {
     this.micOk = false; this.speaking = new Map(); this.ctx = null;
     net.on('rtc', (m) => this.onSignal(m.from, m.data));
     net.on('left', (m) => this.drop(m.id));
+    net.on('peerback', (m) => this.drop(m.id));
   }
   start() { if (!this.ready) this.ready = this._start(); return this.ready; }
   async _start() {
@@ -79,5 +80,6 @@ export class Voice {
     } catch (e) { console.warn('rtc', e); }
   }
   setGain(id, v) { const p = this.peers.get(id); if (p && p.gain) p.gain.gain.value = v; }
+  resetAll() { for (const id of [...this.peers.keys()]) this.drop(id); }
   drop(id) { const p = this.peers.get(id); if (!p) return; try { p.pc.close(); } catch {} this.peers.delete(id); this.speaking.delete(id); }
 }

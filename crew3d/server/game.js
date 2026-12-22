@@ -3,23 +3,27 @@ import { CONST } from '../shared/nav.js';
 
 const MIN_PLAYERS = 2;
 export const DEFAULT_SETTINGS = {
-  impostors: 1, killCooldown: 25, speed: 1, tasks: 6,
+  maxPlayers: 12, impostors: 1, killCooldown: 25, speed: 1, tasks: 6,
   discuss: 15, vote: 45, emergencies: 1, confirmEjects: true, impostorVision: 1.5,
 };
 const LIMITS = {
-  impostors: [1, 3], killCooldown: [10, 60], speed: [0.75, 1.5], tasks: [2, 12],
+  maxPlayers: [2, 12], impostors: [1, 3], killCooldown: [10, 60], speed: [0.75, 1.5], tasks: [2, 12],
   discuss: [0, 60], vote: [15, 120], emergencies: [0, 3], impostorVision: [1, 2.5],
 };
 const SAB_COOLDOWN = 30000;
 const SAB_CRIT_TIME = 45000;
 const RESULT_TIME = 8000;
+const DOOR_TIME = 10000, DOOR_CD = 25000, DISC_GRACE = 90000;
+const token = () => Array.from({ length: 16 }, () => ((Math.random() * 16) | 0).toString(16)).join('');
 const dist = (ax, az, bx, bz) => Math.hypot(ax - bx, az - bz);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = (Math.random() * (i + 1)) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
 export class Room {
   constructor(code, nav, map, onEmpty) {
-    this.code = code; this.nav = nav; this.map = map; this.onEmpty = onEmpty;
+    this.code = code; this.nav = nav.fork(); this.map = map; this.onEmpty = onEmpty;
+    this.public = false; this.banned = new Set(); this.doorUntil = new Map(); this.doorReady = new Map(); this.emptySince = 0;
+    this.doorsById = new Map(map.doors.map((d) => [d.id, d]));
     this.players = new Map(); this.nextId = 1; this.hostId = null;
     this.phase = 'lobby';
     this.settings = { ...DEFAULT_SETTINGS };
@@ -33,14 +37,15 @@ export class Room {
   send(p, obj) { if (p.ws && p.ws.readyState === 1) p.ws.send(JSON.stringify(obj)); }
   broadcast(obj, filter) { for (const p of this.players.values()) if (!filter || filter(p)) this.send(p, obj); }
   get list() { return [...this.players.values()]; }
-  pub(p) { return { id: p.id, name: p.name, color: p.color }; }
+  pub(p) { return { id: p.id, name: p.name, color: p.color, hat: p.hat, pet: p.pet }; }
   spawnPos(i) { const s = this.map.spawns[i % this.map.spawns.length]; return s; }
   speed() { return CONST.BASE_SPEED * this.settings.speed; }
   aliveList() { return this.list.filter((p) => p.alive && !p.left); }
 
   // ---------- lobby ----------
-  addPlayer(ws, name) {
-    if (this.players.size >= CONST.MAX_PLAYERS) return { error: 'Room is full (12 players max).' };
+  addPlayer(ws, name, ip) {
+    if (ip && this.banned.has(ip)) return { error: 'You were removed from this room by the host.' };
+    if (this.players.size >= this.settings.maxPlayers) return { error: `Room is full (${this.settings.maxPlayers} players max).` };
     if (this.phase !== 'lobby') return { error: 'That game has already started.' };
     const used = new Set(this.list.map((p) => p.color));
     let color = 0; while (used.has(color) && color < CONST.COLORS.length - 1) color++;
@@ -50,6 +55,7 @@ export class Room {
       id, ws, name: cleanName(name) || `Crew${id}`, color, x: sp[0], z: sp[1], ry: 0, mv: false,
       alive: true, role: 'crew', tasks: [], lastPos: Date.now(), inVent: false, ventId: null,
       killReadyAt: 0, emergencies: 0, vote: undefined, left: false, hold: null, lastChat: 0, joined: Date.now(),
+      token: token(), ip, hat: 0, pet: 0, cams: false, discAt: 0,
     };
     this.players.set(id, p);
     if (this.hostId == null) this.hostId = id;
@@ -57,7 +63,7 @@ export class Room {
   }
 
   lobbyMsg() {
-    return { t: 'lobby', code: this.code, hostId: this.hostId, settings: this.settings, players: this.list.map((p) => this.pub(p)), phase: this.phase };
+    return { t: 'lobby', code: this.code, hostId: this.hostId, settings: this.settings, public: this.public, players: this.list.map((p) => this.pub(p)), phase: this.phase };
   }
 
   setColor(p, c) {
@@ -67,9 +73,29 @@ export class Room {
     p.color = c; this.broadcast(this.lobbyMsg());
   }
 
+  applySettings(obj) { if (obj && typeof obj === 'object') for (const [k, v] of Object.entries(obj)) this.setKey(k, v); }
+  setKey(key, value) {
+    if (key === 'confirmEjects') this.settings.confirmEjects = !!value;
+    else if (key === 'public') this.public = !!value;
+    else if (LIMITS[key]) { const v = Number(value); if (Number.isFinite(v)) this.settings[key] = clamp(v, LIMITS[key][0], LIMITS[key][1]); }
+  }
+  setCosmetic(p, hat, pet) {
+    if (this.phase !== 'lobby') return;
+    hat = hat | 0; pet = pet | 0;
+    if (hat >= 0 && hat < CONST.HATS.length) p.hat = hat;
+    if (pet >= 0 && pet < CONST.PETS.length) p.pet = pet;
+    this.broadcast(this.lobbyMsg());
+  }
+  kick(p, id) {
+    if (p.id !== this.hostId || this.phase !== 'lobby' || id === p.id) return;
+    const q = this.players.get(id); if (!q) return;
+    if (q.ip) this.banned.add(q.ip);
+    this.send(q, { t: 'kicked' }); const ws = q.ws; this.removePlayer(q); try { ws && ws.close(); } catch {}
+  }
   setSetting(p, key, value) {
     if (p.id !== this.hostId || this.phase !== 'lobby') return;
     if (key === 'confirmEjects') this.settings.confirmEjects = !!value;
+    else if (key === 'public') this.public = !!value;
     else if (LIMITS[key]) {
       const v = Number(value); if (!Number.isFinite(v)) return;
       this.settings[key] = clamp(v, LIMITS[key][0], LIMITS[key][1]);
@@ -94,13 +120,15 @@ export class Room {
       q.tasks = pick.map((t) => ({ id: t.id, done: false }));
     });
     this.bodies = []; this.sab = null; this.sabReadyAt = Date.now() + 20000; this.meeting = null;
+    this.openAllDoors(false); for (const d of this.map.doors) this.doorReady.set(d.room, Date.now() + 20000);
+    for (const q of ps) { q.cams = false; q.discAt = 0; }
     this.phase = 'play';
     const imps = ps.filter((q) => q.role === 'imp').map((q) => q.id);
     for (const q of ps) {
       this.send(q, {
         t: 'start', role: q.role, impostors: q.role === 'imp' ? imps : [], nImp,
         tasks: q.tasks, killCooldown: this.settings.killCooldown, players: ps.map((o) => this.pub(o)),
-        x: q.x, z: q.z, settings: this.settings,
+        x: q.x, z: q.z, settings: this.settings, hostId: this.hostId,
       });
     }
   }
@@ -115,27 +143,44 @@ export class Room {
     this.broadcast(this.lobbyMsg());
   }
 
-  removePlayer(p) {
+  removePlayer(p) {   // socket closed or kicked
     p.ws = null;
     const lobbyLike = this.phase === 'lobby' || this.phase === 'ended';
     if (lobbyLike) this.players.delete(p.id);
-    else { p.left = true; }
+    else { p.discAt = Date.now(); p.mv = false; p.cams = false; }
     const connected = this.list.filter((q) => !q.left && q.ws);
-    if (connected.length === 0) { this.players.clear(); this.onEmpty && this.onEmpty(this); return; }
-    if (this.hostId === p.id) this.hostId = connected[0].id;
-    this.broadcast({ t: 'left', id: p.id });
-    if (lobbyLike) { this.broadcast(this.lobbyMsg()); return; }
-    const wasAlive = p.alive;
-    p.alive = false; p.inVent = false;
+    if (this.hostId === p.id && connected.length) this.hostId = connected[0].id;
+    if (!connected.length) { if (lobbyLike) { this.players.clear(); this.onEmpty && this.onEmpty(this); } return; }
+    if (lobbyLike) { this.broadcast({ t: 'left', id: p.id }); this.broadcast(this.lobbyMsg()); return; }
+    this.broadcast({ t: 'disc', id: p.id });
+    if (this.phase === 'meeting' && this.meeting && this.meeting.sub === 'vote') this.checkAllVoted();
+  }
+  forceLeave(p) {      // gave up reconnecting
+    if (p.left) return;
+    p.left = true; p.ws = null; const wasAlive = p.alive; p.alive = false; p.inVent = false;
     this.bodies = this.bodies.filter((b) => b.id !== p.id);
+    this.broadcast({ t: 'left', id: p.id });
     if (this.phase === 'meeting' && this.meeting && this.meeting.sub === 'vote') this.checkAllVoted();
     if (wasAlive) this.checkWin();
+  }
+  rejoin(p, ws) {
+    p.ws = ws; p.discAt = 0; p.lastPos = Date.now(); this.emptySince = 0;
+    const m = this.meeting;
+    this.send(p, {
+      t: 'rejoined', id: p.id, code: this.code, phase: this.phase, hostId: this.hostId, settings: this.settings, role: p.role,
+      impostors: p.role === 'imp' ? this.list.filter((q) => q.role === 'imp').map((q) => q.id) : [], tasks: p.tasks,
+      players: this.list.filter((q) => !q.left).map((q) => ({ ...this.pub(q), alive: q.alive })), x: p.x, z: p.z, alive: p.alive,
+      doors: [...this.doorUntil.keys()], sab: this.sab ? { kind: this.sab.kind, stations: this.stationsFor(this.sab.kind) } : null,
+      meeting: m ? { caller: m.caller, bodyId: m.bodyId, sub: m.sub, discussEnd: m.discussEnd, voteEnd: m.voteEnd, resultEnd: m.resultEnd, voted: this.list.filter((q) => q.vote !== undefined).map((q) => q.id), now: Date.now() } : null,
+    });
+    this.broadcast({ t: 'peerback', id: p.id }, (q) => q.id !== p.id);
   }
 
   // ---------- movement ----------
   onPos(p, m) {
     if (this.phase !== 'lobby' && this.phase !== 'play') return;
     if (p.inVent || p.left) return;
+    if (p.cams) p.cams = false;
     let { x, z, ry, mv } = m;
     if (!Number.isFinite(x) || !Number.isFinite(z)) return;
     const now = Date.now();
@@ -163,10 +208,11 @@ export class Room {
     if (!o.alive) return false; // living can't see ghosts
     if (o.inVent) return false;
     const rad = this.visionRadius(r);
-    if (dist(r.x, r.z, o.x, o.z) > rad) return false;
-    return this.nav.losClear(r.x, r.z, o.x, o.z);
+    if (dist(r.x, r.z, o.x, o.z) <= rad && this.nav.losClear(r.x, r.z, o.x, o.z)) return true;
+    return r.cams && this.camSees(o.x, o.z);
   }
 
+  camSees(x, z) { for (const c of this.map.cams) if (dist(c.pos[0], c.pos[1], x, z) <= CONST.CAM_RADIUS && this.nav.losClear(c.pos[0], c.pos[1], x, z)) return true; return false; }
   snapshot() {
     if (this.phase !== 'lobby' && this.phase !== 'play') return;
     const now = Date.now();
@@ -181,12 +227,12 @@ export class Room {
         ps.push({ id: o.id, x: +o.x.toFixed(2), z: +o.z.toFixed(2), ry: +o.ry.toFixed(2), mv: o.mv ? 1 : 0, al: o.alive ? 1 : 0, v: o.inVent ? 1 : 0 });
       }
       const rad = this.visionRadius(r);
-      const bodies = this.bodies.filter((b) => !r.alive || (dist(r.x, r.z, b.x, b.z) <= rad && this.nav.losClear(r.x, r.z, b.x, b.z))).map((b) => ({ id: b.id, x: b.x, z: b.z, c: b.color }));
+      const bodies = this.bodies.filter((b) => !r.alive || (dist(r.x, r.z, b.x, b.z) <= rad && this.nav.losClear(r.x, r.z, b.x, b.z)) || (r.cams && this.camSees(b.x, b.z))).map((b) => ({ id: b.id, x: b.x, z: b.z, c: b.color }));
       this.send(r, {
         t: 'snap', ps, bodies, prog, sab, vr: rad === Infinity ? 0 : rad,
         kcd: r.role === 'imp' ? Math.max(0, r.killReadyAt - now) : 0,
         scd: r.role === 'imp' ? Math.max(0, this.sabReadyAt - now) : 0,
-        em: r.emergencies,
+        em: r.emergencies, dc: this.doorUntil.size ? [...this.doorUntil.keys()] : 0,
       });
     }
   }
@@ -281,6 +327,44 @@ export class Room {
     else if (!on) delete this.sab.holds[s];
   }
 
+  // ---------- doors ----------
+  doorRooms() { return [...new Set(this.map.doors.map((d) => d.room))]; }
+  onDoors(p, room) {
+    if (this.phase !== 'play' || p.role !== 'imp' || !p.alive) return;
+    const ds = this.map.doors.filter((d) => d.room === room); if (!ds.length) return;
+    const now = Date.now(); if (now < (this.doorReady.get(room) || 0)) return;
+    this.doorReady.set(room, now + DOOR_CD + DOOR_TIME);
+    for (const d of ds) { this.nav.setDoor(d.rect, true); this.doorUntil.set(d.id, now + DOOR_TIME); }
+    for (const q of this.players.values()) {
+      if (q.left) continue;
+      if (ds.some((d) => this.nav.inRect(q.x, q.z, d.rect))) { const [nx, nz] = this.nav.nearestWalkable(q.x, q.z); q.x = nx; q.z = nz; q.lastPos = now; this.send(q, { t: 'tp', x: nx, z: nz }); }
+    }
+    this.broadcast({ t: 'doors', closed: [...this.doorUntil.keys()], room });
+  }
+  openAllDoors(announce = true) {
+    for (const id of this.doorUntil.keys()) this.nav.setDoor(this.doorsById.get(id).rect, false);
+    const had = this.doorUntil.size; this.doorUntil.clear(); if (had && announce) this.broadcast({ t: 'doors', closed: [] });
+  }
+  // ---------- cameras & admin table ----------
+  onCams(p, on) {
+    if (!on) { p.cams = false; return; }
+    if (this.phase !== 'play' || !p.alive || p.inVent) return;
+    const c = this.map.consoles.cams; if (dist(p.x, p.z, c[0], c[1]) > CONST.USE_RANGE + 1.5) return;
+    p.cams = true; this.send(p, { t: 'camson', cams: this.map.cams.map((q) => ({ id: q.id, name: q.name, pos: q.pos })) });
+  }
+  onAdmin(p) {
+    if (this.phase !== 'play' || !p.alive) return;
+    const c = this.map.consoles.admin; if (dist(p.x, p.z, c[0], c[1]) > CONST.USE_RANGE + 1.5) return;
+    if (this.sab && this.sab.kind !== 'lights') return this.send(p, { t: 'admin', off: true });
+    const rooms = {}; for (const k of Object.keys(this.map.rooms)) rooms[k] = [];
+    for (const q of this.players.values()) {
+      if (!q.alive || q.left || q.inVent) continue;
+      let best = null, bd = 1e9; for (const [k, pos] of Object.entries(this.map.rooms)) { const d = dist(q.x, q.z, pos[0], pos[1]); if (d < bd) { bd = d; best = k; } }
+      if (best && bd <= this.map.roomSpread) rooms[best].push(q.color);
+    }
+    this.send(p, { t: 'admin', rooms });
+  }
+
   // ---------- meetings ----------
   onReport(p) {
     if (this.phase !== 'play' || !p.alive || p.inVent) return;
@@ -297,8 +381,8 @@ export class Room {
   }
   startMeeting(caller, bodyId) {
     const now = Date.now();
-    this.phase = 'meeting';
-    for (const p of this.players.values()) { p.vote = undefined; p.inVent = false; p.mv = false; }
+    this.phase = 'meeting'; this.openAllDoors(true);
+    for (const p of this.players.values()) { p.vote = undefined; p.inVent = false; p.mv = false; p.cams = false; }
     // pause sabotage timers
     if (this.sab && this.sab.until) this.sab.pausedLeft = this.sab.until - now;
     const m = this.meeting = {
@@ -322,7 +406,7 @@ export class Room {
   }
   checkAllVoted() {
     if (!this.meeting || this.meeting.sub !== 'vote') return;
-    if (this.aliveList().every((q) => q.vote !== undefined)) this.finishVote();
+    if (this.aliveList().filter((q) => q.ws).every((q) => q.vote !== undefined)) this.finishVote();
   }
   onChat(p, text) {
     if (this.phase !== 'meeting' && this.phase !== 'lobby' && this.phase !== 'ended') return;
@@ -377,7 +461,7 @@ export class Room {
     return false;
   }
   endGame(winner, reason) {
-    this.phase = 'ended'; this.meeting = null; this.sab = null;
+    this.phase = 'ended'; this.meeting = null; this.sab = null; this.openAllDoors(false);
     this.broadcast({ t: 'end', winner, reason, roles: this.list.map((p) => ({ id: p.id, name: p.name, color: p.color, role: p.role, alive: p.alive })) });
     return true;
   }
@@ -385,6 +469,9 @@ export class Room {
   // ---------- tick ----------
   tick() {
     const now = Date.now();
+    for (const p of this.players.values()) if (p.discAt && !p.ws && !p.left && now - p.discAt > DISC_GRACE) this.forceLeave(p);
+    if (!this.list.some((q) => q.ws && !q.left)) { if (!this.emptySince) this.emptySince = now; else if (now - this.emptySince > 120000) { this.players.clear(); this.onEmpty && this.onEmpty(this); return; } } else this.emptySince = 0;
+    if (this.doorUntil.size) { let ch = false; for (const [id, t] of this.doorUntil) if (now >= t) { this.nav.setDoor(this.doorsById.get(id).rect, false); this.doorUntil.delete(id); ch = true; } if (ch) this.broadcast({ t: 'doors', closed: [...this.doorUntil.keys()] }); }
     if (this.phase === 'play' && this.sab) {
       if (this.sab.kind === 'reactor') {
         if (this.holdValid('A') && this.holdValid('B')) this.endSab(null);

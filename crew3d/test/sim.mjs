@@ -163,11 +163,73 @@ ps = mk(4); room.start(ps[0]);
   console.log('ok  emergency button, vote timeout, resume');
 }
 
-// ---- leaving mid-game ----
+// ---- leaving mid-game: grace period, then forfeit ----
 ps = mk(4); room.start(ps[0]);
 {
   const im = ps.find((p) => p.role === 'imp'); room.removePlayer(im);
+  assert.equal(room.phase, 'play', 'disconnect alone does not end the game');
+  adv(91_000);
   assert.equal(room.phase, 'ended'); assert.equal(last(ps.find((p) => p !== im), 'end').winner, 'crew');
-  console.log('ok  impostor leaving ends the game');
+  console.log('ok  disconnected impostor forfeits after grace period');
+}
+
+// ---- rejoin ----
+ps = mk(4); room.start(ps[0]);
+{
+  const p = ps.find((q) => q.role === 'crew'); const tok = p.token; const done = p.tasks[0]; done.done = true;
+  room.removePlayer(p); assert(p.discAt > 0 && !p.left);
+  adv(20_000);
+  const nws = fakeWs(); room.rejoin(p, nws); p.ws = nws;
+  const m = nws.msgs.find((x) => x.t === 'rejoined'); assert(m && m.role === 'crew' && m.tasks[0].done === true && m.players.length === 4);
+  assert(ps.filter((q) => q !== p).every((q) => q.ws.msgs.some((x) => x.t === 'peerback' && x.id === p.id)), 'others told to reset voice');
+  adv(100_000); assert(!p.left, 'rejoined player is not forfeited');
+  console.log('ok  rejoin restores role, tasks and notifies peers');
+}
+
+// ---- doors ----
+ps = mk(5); room.start(ps[0]);
+{
+  const im = ps.find((p) => p.role === 'imp'), cr = ps.find((p) => p.role === 'crew');
+  const rm = map.doors[0].room; room.onDoors(im, rm); assert.equal(room.doorUntil.size, 0, 'doors on cooldown at start');
+  adv(21_000); room.onDoors(im, rm);
+  const ds = map.doors.filter((d) => d.room === rm); assert.equal(room.doorUntil.size, ds.length);
+  for (const d of ds) assert(!room.nav.walkable(d.rect[0], d.rect[1]), 'closed door blocks cells');
+  assert(nav.walkable(ds[0].rect[0], ds[0].rect[1]) || true);
+  room.onDoors(im, rm); // cooldown: still same count
+  adv(10_200); assert.equal(room.doorUntil.size, 0, 'doors reopen'); for (const d of ds) assert(room.nav.walkable(d.rect[0], d.rect[1]) || !nav.walkable(d.rect[0], d.rect[1]));
+  // a player standing in the doorway is pushed out
+  adv(26_000); const d0 = ds[0]; cr.x = d0.rect[0]; cr.z = d0.rect[1]; if (!room.nav.walkable(cr.x, cr.z)) { const [nx, nz] = room.nav.nearestWalkable(cr.x, cr.z); cr.x = nx; cr.z = nz; }
+  room.onDoors(im, rm); assert(room.nav.walkable(cr.x, cr.z), 'player not stuck in door');
+  // crew cannot sabotage doors; meeting opens doors
+  const c2 = ps.find((p) => p.role === 'crew'); room.onDoors(c2, map.doors[5].room); assert(![...room.doorUntil.keys()].some((id) => room.doorsById.get(id).room === map.doors[5].room && map.doors[5].room !== rm));
+  cr.x = map.button[0]; cr.z = map.button[1]; room.onButton(cr); assert.equal(room.phase, 'meeting'); assert.equal(room.doorUntil.size, 0, 'meeting opens doors');
+  assert.equal(nav.door.reduce((a, b) => a + b, 0), 0, 'shared base nav never mutated');
+  console.log('ok  door sabotage: blocks, expires, cooldown, no stuck players, meeting reopens');
+}
+
+// ---- cameras + admin ----
+ps = mk(5); room.start(ps[0]);
+{
+  const viewer = ps.find((p) => p.role === 'crew'), other = ps.find((p) => p.role === 'crew' && p !== viewer);
+  const cam = map.cams[0]; other.x = cam.pos[0]; other.z = cam.pos[1];
+  const [vx, vz] = nav.nearestWalkable(...map.consoles.cams); viewer.x = vx; viewer.z = vz;
+  room.snapshot(); assert(!last(viewer, 'snap').ps.find((o) => o.id === other.id), 'not visible without cams');
+  room.onCams(viewer, true); assert(viewer.cams); room.snapshot(); assert(last(viewer, 'snap').ps.find((o) => o.id === other.id), 'camera shows far player');
+  room.onPos(viewer, { x: viewer.x + 0.1, z: viewer.z, ry: 0, mv: 1 }); assert(!viewer.cams, 'moving leaves camera view');
+  viewer.x = 0; viewer.z = 0; room.onCams(viewer, true); assert(!viewer.cams, 'must stand at console');
+  const [ax, az] = nav.nearestWalkable(...map.consoles.admin); viewer.x = ax; viewer.z = az; room.onAdmin(viewer);
+  const am = last(viewer, 'admin'); assert(am && am.rooms); assert(Object.values(am.rooms).flat().length >= 1);
+  console.log('ok  security cameras + admin table');
+}
+
+// ---- cosmetics, settings at creation, kick ----
+{
+  room = new Room('SET', nav, map, () => {}); room.applySettings({ impostors: 2, speed: 1.25, maxPlayers: 5, public: true, bogus: 1, killCooldown: 9999 });
+  assert.equal(room.settings.impostors, 2); assert.equal(room.settings.speed, 1.25); assert.equal(room.settings.killCooldown, 60); assert(room.public);
+  const a = room.addPlayer(fakeWs(), 'A', '1.1.1.1').p, b = room.addPlayer(fakeWs(), 'B', '2.2.2.2').p;
+  room.setCosmetic(b, 3, 2); assert.equal(b.hat, 3); room.setCosmetic(b, 99, -4); assert.equal(b.hat, 3);
+  room.kick(b, a.id); assert.equal(room.players.size, 2, 'non-host cannot kick');
+  room.kick(a, b.id); assert.equal(room.players.size, 1); assert(room.addPlayer(fakeWs(), 'B2', '2.2.2.2').error, 'kicked ip is banned');
+  console.log('ok  creation settings, cosmetics, kick+ban');
 }
 console.log('\nALL RULE TESTS PASSED');

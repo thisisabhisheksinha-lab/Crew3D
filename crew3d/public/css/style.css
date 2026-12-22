@@ -79,3 +79,52 @@ button.mini { padding:5px 9px; font-size:12px; } button.ghost { background:trans
 #loading { position:fixed; inset:0; background:#05080f; display:flex; align-items:center; justify-content:center; text-align:center; z-index:100; }
 .spin { width:46px; height:46px; border:5px solid #1b2a4d; border-top-color:var(--acc); border-radius:50%; margin:0 auto 14px; animation:sp 1s linear infinite; } @keyframes sp { to { transform:rotate(360deg); } }
 #blackout { position:absolute; inset:0; background:#000; pointer-events:none !important; opacity:.0; }
+
+/* ===== v2 additions ===== */
+#vignette { position:fixed; inset:0; pointer-events:none; z-index:5; background:radial-gradient(ellipse at center, rgba(0,0,0,0) 55%, rgba(0,0,0,.55) 100%); }
+.menucard { width:min(94vw,440px); max-height:96vh; overflow:auto; }
+.wide { width:100%; margin-top:8px; }
+details { margin:10px 0; } summary { cursor:pointer; font-size:14px; opacity:.85; padding:4px 0; }
+#publicList { margin-top:6px; } #publicList .pub { display:flex; justify-content:space-between; align-items:center; padding:6px 8px; margin:4px 0; background:#10192f; border-radius:8px; font-size:14px; }
+.row2 { display:flex; gap:8px; margin:6px 0; } .row2 label { flex:1; font-size:12px; opacity:.9; display:block; } select { width:100%; background:#0a1020; color:#fff; border:1px solid var(--line); border-radius:8px; padding:6px; font-size:14px; }
+#plist .pr { display:flex; align-items:center; gap:6px; padding:3px 0; font-size:14px; } #plist .pr .dot { width:14px; height:14px; border-radius:50%; border:2px solid rgba(255,255,255,.5); flex:none; } #plist .pr .nm { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } #plist .pr.speaking .dot { box-shadow:0 0 8px var(--ok); border-color:var(--ok); }
+#plist button { padding:1px 7px; font-size:12px; }
+#lobbyLog { height:90px; overflow:auto; background:#0a1020; border:1px solid var(--line); border-radius:8px; padding:5px 7px; font-size:13px; margin-bottom:6px; } #lobbyLog div { margin:2px 0; word-break:break-word; }
+.lobbytoggle { position:fixed; left:10px; top:52px; display:none; pointer-events:auto; z-index:12; }
+#btnHudMenu { display:none; }
+#locTag { position:absolute; top:42px; left:50%; transform:translateX(-50%); font-size:13px; background:rgba(0,0,0,.5); border-radius:12px; padding:2px 10px; pointer-events:none !important; }
+#minimap { cursor:pointer; }
+#voiceBar { flex-wrap:wrap; max-width:60vw; }
+.mapwrap { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:12px; text-align:center; max-width:98vw; max-height:96vh; overflow:auto; }
+.mapwrap canvas { display:block; margin:0 auto; border-radius:10px; background:#05080f; max-width:100%; }
+.legend { display:flex; gap:14px; justify-content:center; flex-wrap:wrap; font-size:12px; margin:8px 0; opacity:.9; } .legend i { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:5px; }
+#camsView { position:fixed; inset:0; z-index:45; display:flex; flex-direction:column; padding:8px; gap:8px; pointer-events:none; }
+.camgrid { flex:1; display:grid; grid-template-columns:1fr 1fr; grid-template-rows:1fr 1fr; gap:6px; }
+.camcell { position:relative; border:3px solid #22313f; border-radius:6px; } .camcell b { position:absolute; left:8px; top:6px; background:rgba(0,0,0,.6); padding:2px 8px; border-radius:4px; font-size:13px; letter-spacing:1px; color:#8ff; } .camcell b::before { content:"● REC "; color:#f33; }
+#camsView button { pointer-events:auto; margin:0; padding:10px; font-size:15px; }
+#mResult canvas { position:absolute; inset:0; width:100%; height:100%; } #ejectText { position:relative; z-index:2; text-shadow:0 2px 10px #000; margin-top:34vh; }
+#quick { display:flex; gap:5px; flex-wrap:wrap; padding:4px 6px 0; } #quick button { padding:4px 8px; font-size:12px; border-radius:14px; }
+.doorbtn { display:inline-block; margin:3px; padding:8px 10px; font-size:13px; } #doorBtns { text-align:left; }
+#taskList.collapsed div:not(:first-child) { display:none; } #taskList { cursor:pointer; pointer-events:auto !important; }
+#rotateHint { position:fixed; left:50%; top:8px; transform:translateX(-50%); z-index:90; background:rgba(0,0,0,.8); border:1px solid var(--line); padding:6px 12px; border-radius:10px; font-size:13px; }
+
+/* ----- phones & tablets ----- */
+@media (pointer:coarse), (max-width:900px) {
+  .act { width:66px; height:66px; font-size:11px; border-width:2px; } #actions { gap:7px; max-width:46vw; right:max(10px, env(safe-area-inset-right)); bottom:max(10px, env(safe-area-inset-bottom)); }
+  #minimap { left:auto; right:max(8px, env(safe-area-inset-right)); top:44px; bottom:auto; width:150px; height:88px; }
+  #btnHudMenu { display:block; position:absolute; left:50%; transform:translateX(-50%); bottom:max(6px, env(safe-area-inset-bottom)); padding:8px 14px; font-size:13px; }
+  #voiceBar { display:none; left:50%; transform:translateX(-50%); bottom:calc(max(6px, env(safe-area-inset-bottom)) + 42px); max-width:70vw; justify-content:center; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:8px; }
+  #voiceBar.open { display:flex; }
+  #joy { left:max(24px, env(safe-area-inset-left)); bottom:max(48px, env(safe-area-inset-bottom)); }
+  #taskList { font-size:12px; max-width:44vw; top:44px; } #progWrap { width:min(40vw,300px); height:22px; } #roleTag { font-size:16px; }
+  #toast { top:76px; font-size:16px; } .lobbyside { right:8px; top:56px; width:min(92vw,300px); max-height:calc(100vh - 70px); display:none; } .lobbyside.open { display:block; } .lobbytoggle { display:block; }
+  .lobbybar { gap:10px; font-size:13px; padding:6px 10px; top:6px; } .lobbybar b { font-size:18px; }
+  .card { padding:16px; } h1 { font-size:34px; }
+  .mgrid { grid-template-columns:1fr; } #mPlayers { grid-template-columns:1fr 1fr; } .chatbox { height:34vh; }
+  .pl { min-height:44px; } .tbtn { padding:20px; } #ghostTag { bottom:62px; font-size:11px; }
+  .camgrid { grid-template-columns:1fr 1fr; } .mapwrap canvas { max-height:78vh; }
+}
+@media (max-height:480px) { .act { width:58px; height:58px; } #minimap { width:130px; height:76px; } h1 { font-size:26px; } .sub { margin:2px 0 8px; } .menucard { padding:12px; } }
+@media (orientation:portrait) and (max-width:700px) { #camsView .camgrid { grid-template-columns:1fr; grid-template-rows:repeat(4,1fr); } }
+
+body.cams #hud, body.cams #vignette, body.cams .lobbytoggle { visibility:hidden; }
