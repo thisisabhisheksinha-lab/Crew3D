@@ -1,0 +1,115 @@
+// Crew3D server: serves the web client AND runs the multiplayer game over WebSockets.
+// One process, one port - deploys to any Node host (Render, Railway, Fly.io, Koyeb, ...).
+import express from 'express';
+import compression from 'compression';
+import http from 'http';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { WebSocketServer } from 'ws';
+import { Nav } from '../shared/nav.js';
+import { Room } from './game.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const root = path.join(__dirname, '..');
+const mapData = JSON.parse(fs.readFileSync(path.join(root, 'public/assets/mapdata.json'), 'utf8'));
+const nav = new Nav(mapData);
+const PORT = process.env.PORT || 3000;
+
+const app = express();
+app.disable('x-powered-by');
+app.use(compression());
+app.use('/vendor/three', express.static(path.join(root, 'node_modules/three'), { maxAge: '7d' }));
+app.use('/shared', express.static(path.join(root, 'shared')));
+app.use(express.static(path.join(root, 'public'), { maxAge: '1h' }));
+app.get('/healthz', (_q, r) => r.send('ok'));
+app.get('/api/ice', (_q, r) => {
+  let ice = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }];
+  try { if (process.env.ICE_SERVERS) ice = JSON.parse(process.env.ICE_SERVERS); } catch { /* keep default */ }
+  r.json({ iceServers: ice });
+});
+
+const server = http.createServer(app);
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 });
+const rooms = new Map();
+
+function newCode() {
+  const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  for (;;) {
+    let c = ''; for (let i = 0; i < 4; i++) c += letters[(Math.random() * letters.length) | 0];
+    if (!rooms.has(c)) return c;
+  }
+}
+
+wss.on('connection', (ws) => {
+  let room = null, me = null;
+  ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
+  const err = (msg) => ws.readyState === 1 && ws.send(JSON.stringify({ t: 'err', msg }));
+
+  ws.on('message', (raw) => {
+    let m; try { m = JSON.parse(raw); } catch { return; }
+    if (!m || typeof m.t !== 'string') return;
+
+    if (!room) {
+      if (m.t === 'create' || m.t === 'join') {
+        let r;
+        if (m.t === 'create') {
+          if (rooms.size > 300) return err('Server is busy, try again later.');
+          const code = newCode();
+          r = new Room(code, nav, mapData, (rm) => rooms.delete(rm.code));
+          rooms.set(code, r);
+        } else {
+          r = rooms.get(String(m.code || '').toUpperCase().trim());
+          if (!r) return err('Room not found. Check the code.');
+        }
+        const res = r.addPlayer(ws, m.name);
+        if (res.error) { if (m.t === 'create') rooms.delete(r.code); return err(res.error); }
+        room = r; me = res.p;
+        const peers = room.list.filter((q) => q.id !== me.id).map((q) => q.id);
+        ws.send(JSON.stringify({ t: 'joined', id: me.id, code: room.code, peers, x: me.x, z: me.z }));
+        room.broadcast(room.lobbyMsg());
+      }
+      return;
+    }
+
+    switch (m.t) {
+      case 'pos': room.onPos(me, m); break;
+      case 'color': room.setColor(me, m.c); break;
+      case 'setting': room.setSetting(me, m.key, m.value); break;
+      case 'start': room.start(me); break;
+      case 'again': room.playAgain(me); break;
+      case 'task': room.onTask(me, m.id); break;
+      case 'kill': room.onKill(me, m.target); break;
+      case 'report': room.onReport(me); break;
+      case 'button': room.onButton(me); break;
+      case 'vent': room.onVent(me, m.id ?? null); break;
+      case 'sabotage': room.onSabotage(me, m.kind); break;
+      case 'fix': room.onFix(me, m.k, m.s); break;
+      case 'hold': room.onHold(me, m.k, m.s, !!m.on); break;
+      case 'vote': room.onVote(me, m.target); break;
+      case 'chat': room.onChat(me, m.text); break;
+      case 'rtc': room.relay(me, m.to, m.data); break;
+      default: break;
+    }
+  });
+
+  ws.on('close', () => { if (room && me) room.removePlayer(me); });
+  ws.on('error', () => {});
+});
+
+// game tick (20 Hz) + snapshots (15 Hz)
+let n = 0;
+setInterval(() => {
+  n++;
+  for (const r of rooms.values()) {
+    try { r.tick(); if (n % 4 !== 3) r.snapshot(); } catch (e) { console.error('room error', r.code, e); }
+  }
+}, 50);
+
+// keep-alive / drop dead sockets
+setInterval(() => {
+  for (const ws of wss.clients) { if (!ws.isAlive) { ws.terminate(); continue; } ws.isAlive = false; ws.ping(); }
+}, 25000);
+
+server.listen(PORT, () => console.log(`Crew3D listening on :${PORT}`));

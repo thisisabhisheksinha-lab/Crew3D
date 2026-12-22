@@ -1,0 +1,20 @@
+{
+  "name": "crew3d",
+  "version": "1.0.0",
+  "description": "Crew3D - a 3D multiplayer social-deduction game for the browser",
+  "type": "module",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "compression": "^1.8.2",
+    "express": "^4.19.2",
+    "three": "^0.170.0",
+    "ws": "^8.18.0"
+  }
+}
