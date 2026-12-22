@@ -1,0 +1,720 @@
+import { Nav, CONST } from '/shared/nav.js';
+import { Net } from './net.js';
+import { Sfx } from './audio.js';
+import { Voice } from './voice.js';
+import { World } from './world.js';
+import { openGame } from './tasks.js';
+
+const $ = (id) => document.getElementById(id);
+const net = new Net(), sfx = new Sfx(), voice = new Voice(net, sfx);
+let world, nav, map;
+const touch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+const SETTING_DEFS = [
+  ['maxPlayers', 'Max players', 2, 12, 1], ['impostors', 'Impostors', 1, 3, 1], ['speed', 'Player speed', 0.75, 1.5, 0.25],
+  ['killCooldown', 'Kill cooldown (s)', 10, 60, 5], ['tasks', 'Tasks per player', 2, 12, 1], ['discuss', 'Discussion time (s)', 0, 60, 5],
+  ['vote', 'Voting time (s)', 15, 120, 5], ['emergencies', 'Emergency meetings', 0, 3, 1], ['impostorVision', 'Impostor vision', 1, 2.5, 0.25],
+];
+const DEFAULTS = { maxPlayers: 12, impostors: 1, speed: 1, killCooldown: 25, tasks: 6, discuss: 15, vote: 45, emergencies: 1, impostorVision: 1.5, confirmEjects: true, public: false };
+const VIEW_LABEL = { tpp: '👁 3rd person', fpp: '👁 1st person', top: '👁 Top view' };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const dist2 = (ax, az, bx, bz) => Math.hypot(ax - bx, az - bz);
+
+const S = {
+  phase: 'menu', id: 0, code: '', hostId: 0, settings: {}, players: new Map(), role: 'crew', imps: [], tasks: [],
+  progress: 0, sab: null, sabInfo: null, alive: true, inVent: false, ventId: null, killCd: 0, sabCd: 0, em: 0, vr: 0,
+  me: { x: 0, z: 0, ry: 0, mv: false }, bodies: new Map(), meeting: null, taskOpen: false, myVote: undefined, sel: null,
+  keys: new Set(), joy: { x: 0, y: 0 }, lastSend: 0, lastSent: { x: 0, z: 0 }, use: null, doorsClosed: new Set(), doorReady: {},
+  camsOn: false, camsList: [], adminOn: false, clockSkew: 0, lastRoom: 'Hallway', lobbyRoster: [],
+};
+window.__crew = { S, net, voice };
+
+// =====================================================================================
+// boot
+// =====================================================================================
+(async function boot() {
+  const q = new URLSearchParams(location.search); if (q.get('room')) $('code').value = q.get('room').toUpperCase().slice(0, 4);
+  $('name').value = localStorage.getItem('crew3d.name') || '';
+  map = await (await fetch('/assets/mapdata.json')).json(); nav = new Nav(map);
+  world = new World($('c')); window.__crew.world = world;
+  try { await world.loadMap('/assets/map.glb', (p) => { $('loadMsg').textContent = `Loading map… ${Math.round(p * 100)}%`; }); }
+  catch (e) { $('loadMsg').textContent = 'Failed to load the map: ' + e.message; return; }
+  world.addVentProps(map.vents); world.addButtonProp(map.button); world.buildDoors(map.doors);
+  world.addConsole(map.consoles.cams, 0x44ddff); world.addConsole(map.consoles.admin, 0x66ffaa);
+  buildMinimap(); buildPreSettings(); buildLobbyStatic();
+  $('btnGfx').textContent = 'Gfx: ' + world.quality; $('btnView').textContent = VIEW_LABEL[world.mode];
+  if (!document.fullscreenEnabled && !document.webkitFullscreenEnabled) $('btnFs').classList.add('hidden');
+  $('loading').classList.add('hidden');
+  const c = map.rooms.Cafeteria; S.me.x = c[0]; S.me.z = c[1];
+  bindUi(); requestAnimationFrame(loop);
+  const sess = loadSess(); if (sess) { $('menuErr').textContent = 'Reconnecting to your game…'; attemptRejoin(); }
+})();
+
+const loadSess = () => { try { return JSON.parse(sessionStorage.getItem('crew3d.sess')); } catch { return null; } };
+const saveSess = (o) => sessionStorage.setItem('crew3d.sess', JSON.stringify(o));
+const clearSess = () => sessionStorage.removeItem('crew3d.sess');
+
+// =====================================================================================
+// networking
+// =====================================================================================
+function readPreSettings() {
+  const o = { ...DEFAULTS }; document.querySelectorAll('#preGrid input').forEach((i) => { o[i.dataset.k] = i.type === 'checkbox' ? i.checked : +i.value; });
+  localStorage.setItem('crew3d.pre', JSON.stringify(o)); return o;
+}
+function buildPreSettings() {
+  let saved = {}; try { saved = JSON.parse(localStorage.getItem('crew3d.pre')) || {}; } catch {}
+  const v = { ...DEFAULTS, ...saved };
+  $('preGrid').innerHTML = SETTING_DEFS.map(([k, label, mn, mx, st]) => `<label>${label}<input data-k="${k}" type="number" min="${mn}" max="${mx}" step="${st}" value="${v[k]}"></label>`).join('')
+    + `<label>Confirm ejects<input data-k="confirmEjects" type="checkbox" ${v.confirmEjects ? 'checked' : ''}></label><label>Public room (listed)<input data-k="public" type="checkbox" ${v.public ? 'checked' : ''}></label>`;
+}
+async function enter(mode) {
+  const name = $('name').value.trim(); if (!name) { $('menuErr').textContent = 'Please type a name first.'; return; }
+  const code = $('code').value.trim().toUpperCase();
+  if (mode === 'join' && code.length !== 4) { $('menuErr').textContent = 'Enter the 4-letter room code.'; return; }
+  localStorage.setItem('crew3d.name', name); $('menuErr').textContent = 'Connecting…';
+  sfx.init(); S.joinName = name;
+  try { await net.connect(); } catch (e) { $('menuErr').textContent = e.message; return; }
+  net.send({ t: mode, name, code, settings: mode === 'create' ? readPreSettings() : undefined });
+  voice.start().then((ok) => { if (!ok) toast('Microphone unavailable — you can still hear others', 3500); updateMuteBtn(); });
+}
+let rejoining = false;
+async function attemptRejoin() {
+  if (rejoining) return; rejoining = true; const sess = loadSess(); if (!sess) { location.reload(); return; }
+  if (S.phase !== 'menu') showBanner('Connection lost — reconnecting…');
+  for (let i = 0; i < 45; i++) {
+    try { await net.connect(); net.send({ t: 'rejoin', code: sess.code, token: sess.token }); rejoining = false; return; } catch { await sleep(2000); }
+  }
+  clearSess(); location.reload();
+}
+net.onclose = () => { if (S.phase !== 'menu' && loadSess()) attemptRejoin(); else if (S.phase !== 'menu') { toast('Disconnected from server', 4000); setTimeout(() => location.reload(), 3500); } };
+function showBanner(t) { const b = $('toast'); b.textContent = t; }
+net.on('err', (m) => { if (S.phase === 'menu') $('menuErr').textContent = m.msg; else toast(m.msg, 3000); });
+net.on('norejoin', () => { clearSess(); rejoining = false; if (S.phase === 'menu') { $('menuErr').textContent = ''; } else location.reload(); });
+net.on('kicked', () => { clearSess(); alert('The host removed you from the room.'); location.href = '/'; });
+
+net.on('joined', (m) => {
+  S.id = m.id; S.code = m.code; S.phase = 'lobby'; S.me.x = m.x; S.me.z = m.z;
+  saveSess({ code: m.code, token: m.token });
+  $('menu').classList.add('hidden'); $('lobby').classList.remove('hidden'); $('hud').classList.remove('hidden');
+  setHudMode('lobby'); $('roomCode').textContent = m.code; $('menuErr').textContent = '';
+  history.replaceState(null, '', `/?room=${m.code}`);
+  for (const id of m.peers) voice.connectTo(id);
+  world.camInit = false;
+});
+net.on('rejoined', (m) => {
+  rejoining = false; $('toast').textContent = ''; $('menu').classList.add('hidden'); $('lobby').classList.add('hidden'); $('hud').classList.remove('hidden');
+  S.id = m.id; S.code = m.code; S.hostId = m.hostId; S.settings = m.settings; S.role = m.role; S.imps = m.impostors; S.alive = m.alive; S.inVent = false;
+  S.me.x = m.x; S.me.z = m.z; S.tasks = m.tasks.map((t) => ({ ...t, info: map.tasks.find((x) => x.id === t.id) }));
+  const ids = new Set(m.players.map((p) => p.id));
+  for (const id of [...S.players.keys()]) if (!ids.has(id)) removePlayer(id);
+  for (const p of m.players) { const q = ensurePlayer(p.id, p); q.al = p.alive; q.seenOnce = false; }
+  applyDoors(m.doors || []);
+  voice.resetAll(); for (const p of m.players) if (p.id !== S.id) voice.connectTo(p.id);
+  voice.start();
+  if (m.sab) { S.sabInfo = m.sab; world.setMarkers('sab', Object.values(m.sab.stations), 0xff3b3b); }
+  world.setMarkers('info', [map.consoles.cams, map.consoles.admin], 0x44ddff); refreshTaskMarkers(); renderTaskList();
+  if (m.phase === 'meeting' && m.meeting) {
+    startMeetingUi({ ...m.meeting, players: m.players }); S.meeting.voted = new Set(m.meeting.voted); S.meeting.sub = m.meeting.sub; renderMeeting();
+  } else { S.phase = 'play'; setHudMode('play'); }
+  if (!S.alive) setSelfGhost(); world.camInit = false; toast('Reconnected!', 2000);
+});
+
+net.on('lobby', (m) => {
+  S.hostId = m.hostId; S.settings = m.settings; S.lobbyRoster = m.players;
+  if (S.phase !== 'lobby') return;
+  const ids = new Set(m.players.map((p) => p.id));
+  for (const p of m.players) ensurePlayer(p.id, p);
+  for (const [id] of S.players) if (!ids.has(id)) removePlayer(id);
+  renderLobby(m);
+});
+net.on('left', (m) => { const p = S.players.get(m.id); if (p && S.phase !== 'lobby') { toast(`${p.name} left the game`); p.left = true; p.al = false; p.vis = false; if (p.mesh) p.mesh.visible = false; if (p.petMesh) p.petMesh.visible = false; } });
+net.on('disc', (m) => { const p = S.players.get(m.id); if (p) toast(`${p.name} lost connection…`); });
+net.on('tp', (m) => { S.me.x = m.x; S.me.z = m.z; world.camInit = false; });
+net.on('tolobby', () => {
+  S.phase = 'lobby'; S.alive = true; S.inVent = false; S.sab = null; S.sabInfo = null; S.role = 'crew'; S.imps = [];
+  for (const p of S.players.values()) { p.al = true; p.left = false; if (p.mesh) world.setGhost(p.mesh, false); refreshTag(p); }
+  clearBodies(); world.setMarkers('task', [], 0); world.setMarkers('sab', [], 0); world.setMarkers('info', [], 0); applyDoors([]); sfx.stopSiren(); closeCams(); closeAdmin();
+  $('end').classList.add('hidden'); $('lobby').classList.remove('hidden'); setHudMode('lobby'); $('redFlash').classList.remove('on'); $('sabBanner').classList.add('hidden');
+});
+
+net.on('start', (m) => {
+  S.phase = 'play'; S.role = m.role; S.imps = m.impostors; S.tasks = m.tasks.map((t) => ({ ...t, info: map.tasks.find((x) => x.id === t.id) }));
+  S.alive = true; S.inVent = false; S.me.x = m.x; S.me.z = m.z; S.killCd = m.killCooldown * 1000; S.settings = m.settings; S.sab = null; S.hostId = m.hostId;
+  S.doorReady = {}; applyDoors([]);
+  for (const p of m.players) ensurePlayer(p.id, p);
+  for (const p of S.players.values()) { p.al = true; if (p.mesh) world.setGhost(p.mesh, false); refreshTag(p); }
+  $('lobby').classList.add('hidden'); $('end').classList.add('hidden'); setHudMode('play');
+  world.setMarkers('task', S.tasks.map((t) => t.info.pos), 0xffd400); world.setMarkers('info', [map.consoles.cams, map.consoles.admin], 0x44ddff); world.camInit = false;
+  renderTaskList(); reveal();
+});
+net.on('taskok', (m) => { const t = S.tasks.find((x) => x.id === m.id); if (t) t.done = true; sfx.done(); toast('Task complete ✔'); renderTaskList(); refreshTaskMarkers(); });
+net.on('dead', () => {
+  S.alive = false; sfx.kill(); toast('You were killed!', 3000); flashRed(); world.burst(S.me.x, S.me.z, 0xffffff, 18); setSelfGhost(); closeCams(); closeAdmin();
+});
+net.on('ev', (m) => { if (m.k === 'kill') { sfx.kill(); world.burst(m.x, m.z, 0xd33a3a, 22); } else if (m.k === 'vent') sfx.vent(); });
+net.on('vent', (m) => {
+  S.inVent = m.on; S.ventId = m.id || null; S.me.x = m.x; S.me.z = m.z; world.camInit = false; sfx.vent();
+  if (m.on) toast('In vent — V: next vent · E: exit', 2500);
+});
+net.on('sab', (m) => {
+  S.sabInfo = { kind: m.kind, stations: m.stations };
+  world.setMarkers('sab', Object.values(m.stations), 0xff3b3b);
+  if (m.kind === 'lights') { sfx.startSiren(1800); toast('Lights are out! Fix them in Electrical', 3500); }
+  else { sfx.startSiren(0); $('redFlash').classList.add('on'); toast(m.kind === 'reactor' ? 'REACTOR MELTDOWN!' : 'O₂ DEPLETED!', 3500); world.shake = 0.3; }
+});
+net.on('sabend', () => {
+  S.sabInfo = null; S.sab = null; world.setMarkers('sab', [], 0); sfx.stopSiren(); $('redFlash').classList.remove('on'); $('sabBanner').classList.add('hidden');
+  toast('Sabotage fixed', 2500); sfx.good(); if (S.taskOpen && S.taskKind === 'sab') closeTask();
+});
+net.on('doors', (m) => { applyDoors(m.closed || [], true); });
+net.on('camson', (m) => { document.body.classList.add('cams'); S.camsOn = true; S.camsList = m.cams; $('camsView').classList.remove('hidden'); document.querySelectorAll('.camcell b').forEach((b, i) => { b.textContent = m.cams[i] ? m.cams[i].name : ''; }); sfx.click(); });
+net.on('admin', (m) => drawAdmin(m));
+net.on('snap', onSnap);
+
+net.on('meeting', (m) => startMeetingUi(m));
+net.on('msub', (m) => { if (S.meeting) { S.meeting.sub = 'vote'; S.meeting.voteEnd = m.voteEnd; renderMeeting(); } });
+net.on('voted', (m) => { if (S.meeting) { S.meeting.voted.add(m.id); sfx.vote(); renderMeeting(); } });
+net.on('chat', (m) => addChat(m));
+net.on('result', (m) => showResult(m));
+net.on('resume', () => {
+  S.phase = 'play'; S.meeting = null; $('meeting').classList.add('hidden'); $('mResult').classList.add('hidden'); stopEject(); setHudMode('play'); world.camInit = false;
+  clearBodies(); for (const p of S.players.values()) p.seenOnce = false;
+});
+net.on('end', (m) => showEnd(m));
+
+function applyDoors(ids, sound) {
+  const set = new Set(ids); let newly = false;
+  for (const d of map.doors) { const c = set.has(d.id); if (c && !S.doorsClosed.has(d.id)) newly = true; nav.setDoor(d.rect, c); }
+  S.doorsClosed = set; world.setDoors(ids); if (newly) { sfx.door(); world.shake = 0.25; if (sound) toast('Doors are closing!', 2000); }
+}
+function onSnap(m) {
+  const seen = new Set();
+  for (const e of m.ps) {
+    seen.add(e.id);
+    if (e.id === S.id) { const wasAlive = S.alive; S.alive = !!e.al; if (wasAlive && !S.alive) setSelfGhost(); S.inVent = !!e.v; continue; }
+    const p = ensurePlayer(e.id);
+    p.tx = e.x; p.tz = e.z; p.try = e.ry; p.mv = !!e.mv; p.vent = !!e.v;
+    if (p.al !== !!e.al || !p.seenOnce) { p.al = !!e.al; world.setGhost(p.mesh, !p.al); }
+    if (!p.seenOnce) { p.mesh.position.set(e.x, 0, e.z); p.seenOnce = true; }
+    p.vis = true;
+  }
+  for (const p of S.players.values()) if (p.id !== S.id && !seen.has(p.id)) { p.vis = false; p.seenOnce = false; }
+  S.progress = m.prog; S.vr = m.vr; S.killCd = m.kcd; S.sabCd = m.scd; S.em = m.em; S.sab = m.sab;
+  if (m.dc === 0 ? S.doorsClosed.size > 0 : (m.dc && (m.dc.length !== S.doorsClosed.size || m.dc.some((i) => !S.doorsClosed.has(i))))) applyDoors(m.dc || []);
+  const ids = new Set(m.bodies.map((b) => b.id));
+  for (const b of m.bodies) if (!S.bodies.has(b.id)) { const mesh = world.makeBody(CONST.COLORS[b.c][1]); mesh.position.set(b.x, 0, b.z); world.scene.add(mesh); S.bodies.set(b.id, { x: b.x, z: b.z, mesh }); }
+  for (const [id, b] of [...S.bodies]) if (!ids.has(id)) { world.scene.remove(b.mesh); S.bodies.delete(id); }
+}
+function clearBodies() { for (const b of S.bodies.values()) world.scene.remove(b.mesh); S.bodies.clear(); }
+
+// =====================================================================================
+// players
+// =====================================================================================
+function ensurePlayer(id, info) {
+  let p = S.players.get(id);
+  if (!p) { p = { id, name: '?', color: 0, hat: 0, pet: 0, al: true, x: 0, z: 0, tx: 0, tz: 0, ry: 0, try: 0, mv: false, vis: false, mesh: null, tag: null, seenOnce: false, petMesh: null }; S.players.set(id, p); }
+  if (info) { if (info.name != null) p.name = info.name; if (info.color != null) p.color = info.color; if (info.alive != null) p.al = info.alive; if (info.hat != null) p.hat = info.hat; if (info.pet != null) p.pet = info.pet; }
+  if (!p.mesh) {
+    p.mesh = world.makeCrew(CONST.COLORS[p.color][1]); world.scene.add(p.mesh); p.mesh.visible = false; p.builtColor = p.color;
+    if (id === S.id) { p.mesh.position.set(S.me.x, 0, S.me.z); p.vis = true; }
+  }
+  if (p.builtColor !== p.color) { world.setCrewColor(p.mesh, CONST.COLORS[p.color][1]); p.builtColor = p.color; if (p.petMesh) { world.scene.remove(p.petMesh); p.petMesh = null; p.builtPet = -1; } }
+  if (p.builtHat !== p.hat) { world.setHat(p.mesh, p.hat); p.builtHat = p.hat; }
+  if (p.builtPet !== p.pet) { if (p.petMesh) world.scene.remove(p.petMesh); p.petMesh = world.makePet(p.pet, CONST.COLORS[p.color][1]); if (p.petMesh) { world.scene.add(p.petMesh); p.petMesh.position.set(p.mesh.position.x, 0.4, p.mesh.position.z); } p.builtPet = p.pet; }
+  refreshTag(p); return p;
+}
+function refreshTag(p) {
+  const imp = S.imps.includes(p.id) && S.role === 'imp';
+  const key = p.name + (imp ? '#imp' : '');
+  if (p.tagKey === key) return; p.tagKey = key;
+  if (p.tag) { p.mesh.remove(p.tag); p.tag.material.map.dispose(); p.tag.material.dispose(); }
+  p.tag = world.makeNameTag(p.name, imp ? '#ff5b5b' : '#ffffff'); p.mesh.add(p.tag);
+}
+function removePlayer(id) { const p = S.players.get(id); if (!p) return; if (p.mesh) world.scene.remove(p.mesh); if (p.petMesh) world.scene.remove(p.petMesh); S.players.delete(id); }
+function setSelfGhost() { const me = S.players.get(S.id); if (me && me.mesh) world.setGhost(me.mesh, true); $('ghostTag').classList.remove('hidden'); }
+function updatePet(p, x, z, ry, t, show, dt) {
+  const pm = p.petMesh; if (!pm) return; pm.visible = show && p.al;
+  if (!pm.visible) return; const bx = x - Math.sin(ry) * 0.85 + Math.cos(ry) * 0.45, bz = z - Math.cos(ry) * 0.85 - Math.sin(ry) * 0.45;
+  const k = 1 - Math.exp(-6 * dt); pm.position.x += (bx - pm.position.x) * k; pm.position.z += (bz - pm.position.z) * k;
+  pm.position.y = 0.38 + Math.sin(t * 3 + p.id) * 0.06; pm.rotation.y = t * (pm.userData.id === 5 ? 3 : 0.8);
+}
+
+// =====================================================================================
+// local movement + main loop
+// =====================================================================================
+const speedNow = () => CONST.BASE_SPEED * (S.settings.speed || 1);
+function inputDir() {
+  let x = 0, y = 0; const k = S.keys;
+  if (k.has('w') || k.has('arrowup')) y += 1; if (k.has('s') || k.has('arrowdown')) y -= 1;
+  if (k.has('d') || k.has('arrowright')) x += 1; if (k.has('a') || k.has('arrowleft')) x -= 1;
+  x += S.joy.x; y += S.joy.y; const l = Math.hypot(x, y); if (l > 1) { x /= l; y /= l; } return [x, y];
+}
+const overlayOpen = () => S.taskOpen || S.camsOn || S.adminOn || !$('sabMenu').classList.contains('hidden');
+const canMove = () => (S.phase === 'lobby' || S.phase === 'play') && !overlayOpen() && !S.inVent;
+
+function updateLocal(dt, now) {
+  const me = S.players.get(S.id); let moving = false; const fpp = world.mode === 'fpp';
+  if (canMove()) {
+    const [ix, iy] = inputDir();
+    if (ix || iy) {
+      const sy = Math.sin(world.yaw), cy = Math.cos(world.yaw);
+      let dx = (-sy * iy + cy * ix), dz = (-cy * iy - sy * ix); const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
+      const mag = Math.min(1, Math.hypot(ix, iy)) * speedNow() * dt; dx *= mag; dz *= mag;
+      if (S.alive || S.phase === 'lobby') { const [nx, nz] = nav.move(S.me.x, S.me.z, dx, dz); moving = nx !== S.me.x || nz !== S.me.z; S.me.x = nx; S.me.z = nz; }
+      else { const nx = S.me.x + dx, nz = S.me.z + dz; if (nav.inBounds(nx, nz)) { S.me.x = nx; S.me.z = nz; moving = true; } }
+      S.me.ry = Math.atan2(dx, dz);
+    }
+    if (fpp) S.me.ry = world.yaw + Math.PI;
+  }
+  S.me.mv = moving; if (moving) sfx.step(now);
+  if (canMove() && (now - S.lastSend > 0.066) && (moving || now - S.lastSend > 0.6 || S.lastSent.x !== S.me.x)) {
+    net.send({ t: 'pos', x: +S.me.x.toFixed(3), z: +S.me.z.toFixed(3), ry: +S.me.ry.toFixed(2), mv: moving ? 1 : 0 });
+    S.lastSend = now; S.lastSent.x = S.me.x; S.lastSent.z = S.me.z;
+  }
+  if (me && me.mesh) {
+    me.mesh.visible = !fpp; me.mesh.position.set(S.me.x, 0, S.me.z);
+    let d = S.me.ry - me.mesh.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); me.mesh.rotation.y += d * Math.min(1, dt * 14);
+    world.animateCrew(me.mesh, moving, now);
+    if (S.inVent && S.alive) me.mesh.traverse((o) => { if (o.isMesh && o.material && o.material.opacity !== undefined && !o.material.userData.keep) { o.material.transparent = true; o.material.opacity = 0.35; } });
+    updatePet(me, S.me.x, S.me.z, me.mesh.rotation.y, now, !fpp, dt);
+  }
+}
+function updateRemotes(dt, now) {
+  for (const p of S.players.values()) {
+    if (p.id === S.id || !p.mesh) continue;
+    const show = p.vis && !p.left && !p.vent;
+    p.mesh.visible = show; if (p.petMesh) p.petMesh.visible = show && p.al; if (!show) continue;
+    const k = 1 - Math.exp(-16 * dt);
+    p.mesh.position.x += (p.tx - p.mesh.position.x) * k; p.mesh.position.z += (p.tz - p.mesh.position.z) * k;
+    let d = p.try - p.mesh.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); p.mesh.rotation.y += d * Math.min(1, dt * 14);
+    world.animateCrew(p.mesh, p.mv, now);
+    updatePet(p, p.mesh.position.x, p.mesh.position.z, p.mesh.rotation.y, now, true, dt);
+    const sp = voice.isSpeaking(p.id) && S.phase !== 'meeting'; if (p.tag) p.tag.scale.set(sp ? 2 : 1.5, sp ? 0.5 : 0.375, 1);
+  }
+  for (const b of S.bodies.values()) b.mesh.visible = S.phase !== 'meeting';
+}
+
+let lastT = performance.now(), clockT = 0, frame = 0;
+function loop() {
+  const nowMs = performance.now(); const dt = Math.min(0.05, (nowMs - lastT) / 1000); lastT = nowMs; clockT += dt; frame++;
+  if (S.phase === 'menu') {
+    const c = map.rooms.Cafeteria, a = clockT * 0.12;
+    world.cam.position.set(c[0] + Math.sin(a) * 26, 17, c[1] + Math.cos(a) * 26); world.cam.lookAt(c[0], 0, c[1]); world.setVision(0);
+  } else {
+    updateLocal(dt, clockT); updateRemotes(dt, clockT);
+    world.updateCamera(S.me.x, S.me.z, dt);
+    world.setVision(S.phase === 'play' && S.alive ? S.vr : 0);
+    if (S.phase === 'play' || S.phase === 'lobby') updateHud(dt);
+  }
+  world.animateMarkers(clockT); world.updateFx(dt, clockT);
+  if (S.camsOn) world.renderCams([...document.querySelectorAll('.camcell')].map((e) => e.getBoundingClientRect()), S.camsList); else world.render();
+  if (frame % 4 === 0) drawMinimap();
+  if (S.phase === 'meeting' && ejectAnim) drawEject(nowMs);
+  requestAnimationFrame(loop);
+}
+
+// =====================================================================================
+// HUD
+// =====================================================================================
+function setHudMode(mode) {
+  const play = mode === 'play';
+  $('progWrap').style.visibility = play ? 'visible' : 'hidden'; $('taskList').classList.toggle('hidden', !play); $('locTag').classList.toggle('hidden', !play);
+  $('roleTag').classList.toggle('hidden', !play); $('hud').classList.remove('hidden');
+  if (play) { $('roleTag').textContent = S.role === 'imp' ? 'IMPOSTOR' : 'CREWMATE'; $('roleTag').className = S.role === 'imp' ? 'imp' : 'crew'; if (touch && !$('taskList').dataset.init) { $('taskList').classList.add('collapsed'); $('taskList').dataset.init = 1; } }
+  for (const id of ['aSabotage', 'aVent', 'aKill', 'aReport', 'aUse']) $(id).classList.toggle('hidden', !play || ((id === 'aSabotage' || id === 'aVent' || id === 'aKill') && S.role !== 'imp'));
+  $('ghostTag').classList.toggle('hidden', !(play && !S.alive)); $('joy').classList.toggle('hidden', !touch);
+}
+function renderTaskList() {
+  const list = S.tasks.map((t) => `<div class="${t.done ? 'done' : ''}">${t.done ? '✔' : '☐'} ${t.info.name} <small>${t.info.room}</small></div>`).join('');
+  const done = S.tasks.filter((t) => t.done).length;
+  $('taskList').innerHTML = `<div><b>${S.role === 'imp' ? 'Fake tasks' : 'Tasks'}</b> <small>${done}/${S.tasks.length} ▾</small></div>${list}`;
+}
+function refreshTaskMarkers() { world.setMarkers('task', S.tasks.filter((t) => !t.done).map((t) => t.info.pos), 0xffd400); }
+function roomAt(x, z) {
+  let best = 'Hallway', bd = 1e9; for (const [k, p] of Object.entries(map.rooms)) { const d = dist2(x, z, p[0], p[1]); if (d < bd) { bd = d; best = k; } }
+  return bd <= map.roomSpread ? best : 'Hallway';
+}
+function findUsable() {
+  const { x, z } = S.me; let best = null;
+  const consider = (kind, id, pos, range, extra = {}) => { const d = dist2(x, z, pos[0], pos[1]); if (d <= range && (!best || d < best.d)) best = { kind, id, pos, d, ...extra }; };
+  if (S.inVent) return { kind: 'ventexit' };
+  for (const t of S.tasks) if (!t.done) consider('task', t.id, t.info.pos, CONST.USE_RANGE, { t });
+  if (S.alive && S.sabInfo) for (const [k, pos] of Object.entries(S.sabInfo.stations)) consider('sab', S.sabInfo.kind, pos, CONST.USE_RANGE, { station: k });
+  if (S.alive && S.em > 0 && !(S.sab && S.sab.kind !== 'lights') && S.phase === 'play') consider('button', 'button', map.button, CONST.BUTTON_RANGE);
+  if (S.alive && S.phase === 'play') { consider('cams', 'cams', map.consoles.cams, CONST.USE_RANGE); consider('admin', 'admin', map.consoles.admin, CONST.USE_RANGE); }
+  return best;
+}
+function findKillTarget() {
+  if (S.role !== 'imp' || !S.alive || S.inVent) return null; let best = null;
+  for (const p of S.players.values()) {
+    if (p.id === S.id || !p.vis || !p.al || p.vent || S.imps.includes(p.id)) continue;
+    const d = dist2(S.me.x, S.me.z, p.tx, p.tz); if (d <= CONST.KILL_RANGE && (!best || d < best.d)) best = { p, d };
+  }
+  return best && best.p;
+}
+const findBody = () => { if (!S.alive || S.inVent) return null; for (const b of S.bodies.values()) if (dist2(S.me.x, S.me.z, b.x, b.z) <= CONST.REPORT_RANGE) return b; return null; };
+function findVent() { let best = null; for (const v of map.vents) { const d = dist2(S.me.x, S.me.z, v.pos[0], v.pos[1]); if (d <= CONST.USE_RANGE && (!best || d < best.d)) best = { v, d }; } return best && best.v; }
+const USE_LABEL = { button: 'MEETING', ventexit: 'EXIT', cams: 'CAMERAS', admin: 'ADMIN MAP' };
+
+function updateHud() {
+  $('progBar').style.width = (S.progress * 100).toFixed(1) + '%';
+  if (S.phase !== 'play') { S.use = null; return; }
+  S.lastRoom = roomAt(S.me.x, S.me.z); $('locTag').textContent = '📍 ' + S.lastRoom;
+  S.use = findUsable();
+  $('aUse').classList.toggle('on', !!S.use); $('aUse').classList.toggle('off', !S.use);
+  $('aUse').firstChild.textContent = S.use ? (USE_LABEL[S.use.kind] || 'USE') : 'USE';
+  const body = findBody(); $('aReport').classList.toggle('off', !body);
+  if (S.role === 'imp') {
+    const tgt = findKillTarget(); const ready = S.killCd <= 0;
+    $('aKill').classList.toggle('off', !(tgt && ready && S.alive)); $('aKill').classList.toggle('cd', !ready);
+    $('aKill').firstChild.textContent = ready ? 'KILL' : Math.ceil(S.killCd / 1000) + 's';
+    const vent = S.inVent ? true : findVent(); $('aVent').classList.toggle('off', !vent || !S.alive);
+    const canSab = S.alive; $('aSabotage').classList.toggle('off', !canSab);
+    $('aSabotage').firstChild.textContent = S.sab ? 'DOORS' : S.sabCd > 0 ? 'SABOTAGE' : 'SABOTAGE';
+  }
+  if (S.sab && S.sab.kind !== 'lights') {
+    const s = Math.ceil(S.sab.left / 1000); const name = S.sab.kind === 'reactor' ? 'REACTOR MELTDOWN' : 'O₂ DEPLETED';
+    $('sabBanner').classList.remove('hidden'); $('sabBanner').innerHTML = `${name} — ${s}s<br><small>${S.sab.kind === 'reactor' ? 'Two players must hold both panels' : 'Enter the codes at both panels'}</small>`;
+  } else if (S.sab) { $('sabBanner').classList.remove('hidden'); $('sabBanner').innerHTML = 'LIGHTS SABOTAGED<br><small>Fix the switch panel in Electrical</small>'; }
+  else $('sabBanner').classList.add('hidden');
+}
+let toastTimer = 0;
+function toast(t, ms = 2000) { const el = $('toast'); el.textContent = t; clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.textContent = ''; }, ms); }
+function flashRed() { const el = $('redFlash'); el.classList.add('on'); setTimeout(() => { if (!S.sab || S.sab.kind === 'lights') el.classList.remove('on'); }, 900); }
+function reveal() {
+  const el = document.createElement('div'); const imp = S.role === 'imp'; sfx.role();
+  const partners = imp ? [...S.players.values()].filter((p) => S.imps.includes(p.id) && p.id !== S.id).map((p) => p.name) : [];
+  const n = (S.settings && S.settings.impostors) || 1;
+  el.style.cssText = 'position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;align-items:center;justify-content:center;background:radial-gradient(#0a1230,#000);pointer-events:none;animation:fadeOut 4s forwards;text-align:center';
+  el.innerHTML = `<div style="font-size:clamp(30px,8vw,80px);font-weight:900;letter-spacing:6px;color:${imp ? '#ff4d4d' : '#7ad9ff'}">${imp ? 'IMPOSTOR' : 'CREWMATE'}</div>
+    <div style="margin-top:12px;font-size:20px;opacity:.85">${imp ? (partners.length ? 'Your partner: ' + esc(partners.join(', ')) : 'You work alone') : `There ${n > 1 ? 'are impostors' : 'is an impostor'} among us`}</div>`;
+  if (!document.getElementById('fadeStyle')) { const st = document.createElement('style'); st.id = 'fadeStyle'; st.textContent = '@keyframes fadeOut{0%,70%{opacity:1}100%{opacity:0}}'; document.head.appendChild(st); }
+  document.body.appendChild(el); setTimeout(() => el.remove(), 4000);
+}
+
+// =====================================================================================
+// maps (minimap, full map with room names, admin table)
+// =====================================================================================
+let mapCanvas;
+function buildMinimap() {
+  const { W, H } = nav.m; mapCanvas = document.createElement('canvas'); mapCanvas.width = W; mapCanvas.height = H;
+  const ctx = mapCanvas.getContext('2d'); const img = ctx.createImageData(W, H);
+  for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
+    const on = nav.walk[r * W + c]; const o = ((H - 1 - r) * W + c) * 4;
+    img.data[o] = on ? 70 : 12; img.data[o + 1] = on ? 96 : 16; img.data[o + 2] = on ? 140 : 28; img.data[o + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+const mapP = (w, h, x, z) => { const { W, H, CX, CY, X0, Y0, CELL, S: sc } = nav.m; return [((x / sc + CX - X0) / CELL) * (w / W), (H - (CY - z / sc - Y0) / CELL) * (h / H)]; };
+function roomLabels(ctx, w, h, size) {
+  ctx.font = `bold ${size}px system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (const [n, p] of Object.entries(map.rooms)) {
+    const [px, py] = mapP(w, h, p[0], p[1]); const tw = ctx.measureText(n).width + 12;
+    ctx.fillStyle = 'rgba(5,8,15,.72)'; ctx.beginPath(); ctx.roundRect(px - tw / 2, py - size * 0.75, tw, size * 1.5, size * 0.5); ctx.fill();
+    ctx.strokeStyle = 'rgba(120,170,255,.6)'; ctx.lineWidth = 1; ctx.stroke(); ctx.fillStyle = '#fff'; ctx.fillText(n, px, py + 1);
+  }
+}
+function drawMap(ctx, w, h, big) {
+  const P = (x, z) => mapP(w, h, x, z); ctx.clearRect(0, 0, w, h); ctx.drawImage(mapCanvas, 0, 0, w, h);
+  const dot = (pos, col, r, shape) => { const [px, py] = P(pos[0], pos[1]); ctx.fillStyle = col; ctx.beginPath(); if (shape === 'sq') ctx.rect(px - r, py - r, r * 2, r * 2); else ctx.arc(px, py, r, 0, 7); ctx.fill(); };
+  const k = big ? Math.max(1.6, w / 520) : 1;
+  for (const t of S.tasks) if (!t.done) dot(t.info.pos, '#ffd400', 3.5 * k);
+  dot(map.consoles.cams, '#44ddff', 3 * k, 'sq'); dot(map.consoles.admin, '#44ddff', 3 * k, 'sq');
+  if (S.sabInfo) for (const p of Object.values(S.sabInfo.stations)) dot(p, '#ff3b3b', 4 * k, 'sq');
+  if (S.role === 'imp') for (const v of map.vents) dot(v.pos, '#ff8a65', 2.2 * k, 'sq');
+  for (const d of map.doors) if (S.doorsClosed.has(d.id)) dot([d.rect[0], d.rect[1]], '#ff1744', 3 * k, 'sq');
+  for (const b of S.bodies.values()) dot([b.x, b.z], '#ff2d2d', 3 * k);
+  for (const p of S.players.values()) if (p.id !== S.id && p.vis && !p.left && !p.vent && S.phase !== 'menu') dot([p.tx, p.tz], CONST.COLORS[p.color][1], 3 * k);
+  const [mx, my] = P(S.me.x, S.me.z); ctx.fillStyle = '#fff'; ctx.strokeStyle = '#000'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(mx, my, 4.5 * k, 0, 7); ctx.fill(); ctx.stroke();
+  if (big) roomLabels(ctx, w, h, Math.max(11, Math.round(w / 62)));
+}
+function drawMinimap() {
+  if (S.phase === 'menu' || $('hud').classList.contains('hidden')) return;
+  const mm = $('minimap'); drawMap(mm.getContext('2d'), mm.width, mm.height, false);
+  if (!$('fullmap').classList.contains('hidden')) drawMap(sizedCtx($('fullmapCanvas'), 1100, 0.74), ...cssSize($('fullmapCanvas')), true);
+}
+function sizedCtx(cv, maxW, maxHFrac) {
+  const ratio = nav.m.W / nav.m.H, dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.floor(Math.min(innerWidth * 0.92, innerHeight * maxHFrac * ratio, maxW)), h = Math.floor(w / ratio);
+  if (cv.dataset.w != w + 'x' + dpr) { cv.width = w * dpr; cv.height = h * dpr; cv.style.width = w + 'px'; cv.style.height = h + 'px'; cv.dataset.w = w + 'x' + dpr; }
+  const ctx = cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); return ctx;
+}
+const cssSize = (cv) => [parseFloat(cv.style.width), parseFloat(cv.style.height)];
+function toggleMap(force) { const el = $('fullmap'); const open = force ?? el.classList.contains('hidden'); el.classList.toggle('hidden', !open); if (open) drawMinimap(); }
+
+let adminTimer = 0;
+function openAdmin() { S.adminOn = true; $('adminView').classList.remove('hidden'); $('adminMsg').textContent = 'Live positions of living crew, by room'; net.send({ t: 'admin' });
+  clearInterval(adminTimer); adminTimer = setInterval(() => { if (dist2(S.me.x, S.me.z, map.consoles.admin[0], map.consoles.admin[1]) > CONST.USE_RANGE + 1 || S.phase !== 'play') return closeAdmin(); net.send({ t: 'admin' }); }, 1000); drawAdmin({ rooms: {} }); }
+function closeAdmin() { S.adminOn = false; clearInterval(adminTimer); $('adminView').classList.add('hidden'); }
+function drawAdmin(m) {
+  if (!S.adminOn) return; const cv = $('adminCanvas'); const ctx = sizedCtx(cv, 900, 0.6); const [w, h] = cssSize(cv);
+  ctx.clearRect(0, 0, w, h); ctx.globalAlpha = 0.55; ctx.drawImage(mapCanvas, 0, 0, w, h); ctx.globalAlpha = 1; roomLabels(ctx, w, h, Math.max(11, Math.round(w / 62)));
+  if (m.off) { $('adminMsg').textContent = 'Admin is offline during this sabotage'; return; }
+  for (const [name, cols] of Object.entries(m.rooms || {})) {
+    const p = map.rooms[name]; const [px, py] = mapP(w, h, p[0], p[1]);
+    cols.forEach((c, i) => { ctx.fillStyle = CONST.COLORS[c][1]; ctx.strokeStyle = '#000'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(px - (cols.length - 1) * 9 + i * 18, py + 20, 8, 0, 7); ctx.fill(); ctx.stroke(); });
+  }
+}
+function closeCams() { if (!S.camsOn) return; document.body.classList.remove('cams'); S.camsOn = false; $('camsView').classList.add('hidden'); net.send({ t: 'cams', on: false }); world.resize(); }
+
+// =====================================================================================
+// lobby UI
+// =====================================================================================
+function buildLobbyStatic() {
+  $('selHat').innerHTML = CONST.HATS.map((h, i) => `<option value="${i}">${h}</option>`).join(''); $('selPet').innerHTML = CONST.PETS.map((h, i) => `<option value="${i}">${h}</option>`).join('');
+  const send = () => net.send({ t: 'cosmetic', hat: +$('selHat').value, pet: +$('selPet').value }); $('selHat').onchange = send; $('selPet').onchange = send;
+}
+function renderLobby(m) {
+  const host = S.hostId === S.id; $('lobbyCount').textContent = `${m.players.length}/${m.settings.maxPlayers} players${m.public ? ' · public' : ''}`;
+  const colors = $('colors'); colors.innerHTML = ''; const taken = new Map(m.players.map((p) => [p.color, p.id]));
+  CONST.COLORS.forEach(([name, hex], i) => {
+    const d = document.createElement('i'); d.style.background = hex; d.title = name; const t = taken.get(i);
+    if (t === S.id) d.classList.add('me'); else if (t != null) d.classList.add('taken'); d.onclick = () => { if (t == null) net.send({ t: 'color', c: i }); }; colors.appendChild(d);
+  });
+  const me = m.players.find((p) => p.id === S.id); if (me) { $('selHat').value = me.hat; $('selPet').value = me.pet; }
+  $('plist').innerHTML = m.players.map((p) => `<div class="pr" data-id="${p.id}"><span class="dot" style="background:${CONST.COLORS[p.color][1]}"></span><span class="nm">${esc(p.name)}${p.id === S.id ? ' (you)' : ''}</span>${p.id === m.hostId ? '👑' : ''}${host && p.id !== S.id ? `<button class="mini" data-kick="${p.id}">Kick</button>` : ''}</div>`).join('');
+  $('plist').querySelectorAll('[data-kick]').forEach((b) => { b.onclick = () => { if (confirm('Remove this player from the room?')) net.send({ t: 'kick', id: +b.dataset.kick }); }; });
+  const st = $('settings');
+  if (!st.dataset.built || st.dataset.host !== String(host)) {
+    st.dataset.built = 1; st.dataset.host = String(host);
+    st.innerHTML = SETTING_DEFS.map(([k, label, mn, mx, step]) => `<label>${label}<input data-k="${k}" type="number" min="${mn}" max="${mx}" step="${step}" ${host ? '' : 'disabled'}></label>`).join('')
+      + `<label>Confirm ejects<input data-k="confirmEjects" type="checkbox" ${host ? '' : 'disabled'}></label><label>Public room<input data-k="public" type="checkbox" ${host ? '' : 'disabled'}></label>`;
+    st.querySelectorAll('input').forEach((inp) => { inp.onchange = () => net.send({ t: 'setting', key: inp.dataset.k, value: inp.type === 'checkbox' ? inp.checked : +inp.value }); });
+  }
+  st.querySelectorAll('input').forEach((inp) => { const v = inp.dataset.k === 'public' ? m.public : m.settings[inp.dataset.k]; if (inp.type === 'checkbox') inp.checked = !!v; else if (document.activeElement !== inp) inp.value = v; });
+  $('btnStart').classList.toggle('hidden', !host); $('btnStartTop').classList.toggle('hidden', !host); $('waitHost').classList.toggle('hidden', host);
+}
+
+// =====================================================================================
+// tasks / interaction
+// =====================================================================================
+let taskPoll = 0;
+function closeTask() {
+  if (S.taskCleanup) { try { S.taskCleanup(); } catch {} S.taskCleanup = null; }
+  clearInterval(taskPoll); S.taskOpen = false; S.taskKind = null; $('task').classList.add('hidden'); $('taskBody').innerHTML = '';
+}
+function openTask(title, type, pos, opts, onDone, kind = 'task', station = 'A') {
+  closeTask(); S.taskOpen = true; S.taskKind = kind; $('taskTitle').textContent = title; $('task').classList.remove('hidden');
+  const api = {
+    sfx, done: () => { closeTask(); onDone(); }, near: () => dist2(S.me.x, S.me.z, pos[0], pos[1]) <= CONST.USE_RANGE + 1,
+    hold: (on) => net.send({ t: 'hold', k: 'reactor', s: station, on }), state: () => ({ other: S.sab && (station === 'A' ? S.sab.holdB : S.sab.holdA) }),
+  };
+  S.taskCleanup = openGame(type, $('taskBody'), api, opts);
+  taskPoll = setInterval(() => { if (!api.near()) { closeTask(); toast('You moved away'); } else if (S.phase !== 'play') closeTask(); }, 250);
+}
+function doUse() {
+  if (S.phase !== 'play' || S.taskOpen || S.camsOn || S.adminOn) return; const u = S.use || findUsable(); if (!u) return; sfx.click();
+  if (u.kind === 'ventexit') return net.send({ t: 'vent', id: null });
+  if (u.kind === 'button') return net.send({ t: 'button' });
+  if (u.kind === 'cams') return net.send({ t: 'cams', on: true });
+  if (u.kind === 'admin') return openAdmin();
+  if (u.kind === 'task') {
+    const i = u.t.info; const opts = { label: /Fuel/.test(i.name) ? 'fuel' : 'scan' };
+    let type = i.type; if (type === 'download' && /Upload/.test(i.name)) type = 'upload'; if (type === 'hold' && /Scan/.test(i.name)) type = 'scan';
+    return openTask(i.name + ' — ' + i.room, type, i.pos, opts, () => net.send({ t: 'task', id: i.id }));
+  }
+  if (u.kind === 'sab') {
+    const kind = u.id;
+    if (kind === 'lights') return openTask('Fix Lights', 'lights', u.pos, {}, () => net.send({ t: 'fix', k: 'lights', s: 'A' }), 'sab', 'A');
+    if (kind === 'reactor') return openTask('Stabilize Reactor', 'reactor', u.pos, {}, () => {}, 'sab', u.station);
+    if (kind === 'o2') return openTask('Restore Oxygen', 'o2', u.pos, {}, () => net.send({ t: 'fix', k: 'o2', s: u.station }), 'sab', u.station);
+  }
+}
+function doKill() { if (S.phase !== 'play' || S.killCd > 0) return; const t = findKillTarget(); if (t) { net.send({ t: 'kill', target: t.id }); world.burst(t.tx, t.tz, 0xd33a3a, 18); } }
+function doReport() { if (S.phase !== 'play') return; if (findBody()) net.send({ t: 'report' }); }
+function doVent() {
+  if (S.phase !== 'play' || S.role !== 'imp' || !S.alive) return;
+  if (S.inVent) { const cur = map.vents.find((v) => v.id === S.ventId); const grp = map.vents.filter((v) => v.group === cur.group); const nxt = grp[(grp.indexOf(cur) + 1) % grp.length]; if (nxt !== cur) net.send({ t: 'vent', id: nxt.id }); return; }
+  const v = findVent(); if (v) net.send({ t: 'vent', id: v.id });
+}
+function doSabotage() { if (S.phase !== 'play' || S.role !== 'imp' || !S.alive) return; buildDoorBtns(); $('sabMenu').classList.remove('hidden'); }
+let doorRefresh = 0;
+function buildDoorBtns() {
+  const rooms = [...new Set(map.doors.map((d) => d.room))];
+  const render = () => {
+    const now = Date.now(); $('doorBtns').innerHTML = rooms.map((r) => { const left = Math.ceil(((S.doorReady[r] || 0) - now) / 1000); return `<button class="doorbtn" data-r="${r}" ${left > 0 ? 'disabled' : ''}>🚪 ${r}${left > 0 ? ' (' + left + 's)' : ''}</button>`; }).join('');
+    $('doorBtns').querySelectorAll('button').forEach((b) => { b.onclick = () => { net.send({ t: 'doors', room: b.dataset.r }); S.doorReady[b.dataset.r] = Date.now() + 38000; $('sabMenu').classList.add('hidden'); clearInterval(doorRefresh); }; });
+  };
+  render(); clearInterval(doorRefresh); doorRefresh = setInterval(() => { if ($('sabMenu').classList.contains('hidden')) clearInterval(doorRefresh); else render(); }, 1000);
+  $('sabMenu').querySelectorAll('button[data-k]').forEach((b) => { b.disabled = !!S.sab || S.sabCd > 0; b.firstChild.nodeValue = b.firstChild.nodeValue; });
+}
+
+// =====================================================================================
+// meeting
+// =====================================================================================
+function startMeetingUi(m) {
+  S.phase = 'meeting'; closeTask(); closeCams(); closeAdmin(); $('sabMenu').classList.add('hidden'); toggleMap(false);
+  S.clockSkew = m.now ? Date.now() - m.now : S.clockSkew;
+  S.meeting = { ...m, voted: new Set(), caller: m.caller }; S.myVote = undefined; S.sel = null;
+  for (const p of m.players) { const q = ensurePlayer(p.id, p); q.al = p.alive; }
+  $('hud').classList.add('hidden'); $('meeting').classList.remove('hidden'); $('mResult').classList.add('hidden'); $('chatLog').innerHTML = '';
+  const caller = S.players.get(m.caller);
+  $('mTitle').textContent = m.bodyId != null ? `${caller ? caller.name : '?'} found a body!` : `${caller ? caller.name : '?'} called an emergency meeting`;
+  sfx.stopSiren(); if (m.bodyId != null) sfx.report(); else sfx.meeting();
+  const room = S.lastRoom; const chips = ['Where was it?', `I was in ${room}`, "Who's sus?", 'I saw nothing', 'Skip?', 'Not me!'];
+  $('quick').innerHTML = chips.map((c) => `<button type="button">${esc(c)}</button>`).join('');
+  $('quick').querySelectorAll('button').forEach((b) => { b.onclick = () => net.send({ t: 'chat', text: b.textContent }); });
+  renderMeeting();
+}
+function renderMeeting() {
+  const m = S.meeting; if (!m) return; const voting = m.sub === 'vote' && S.alive && S.myVote === undefined;
+  const box = $('mPlayers'); box.innerHTML = '';
+  for (const pl of m.players) {
+    const p = S.players.get(pl.id); if (!p || p.left) continue;
+    const d = document.createElement('div'); d.className = 'pl' + (p.al ? '' : ' dead') + (S.sel === p.id ? ' sel' : ''); d.dataset.id = p.id;
+    d.innerHTML = `<span class="dot" style="background:${CONST.COLORS[p.color][1]}"></span><span class="nm">${esc(p.name)}${p.id === S.id ? ' (you)' : ''}</span><span class="tag">${p.al ? '' : '☠'}${S.imps.includes(p.id) && S.role === 'imp' ? ' 🔪' : ''}</span>${m.voted.has(p.id) ? '<span class="voted">✔</span>' : ''}`;
+    d.onclick = () => { if (!voting || !p.al) return; sfx.click(); S.sel = S.sel === p.id ? null : p.id; renderMeeting(); };
+    box.appendChild(d);
+  }
+  const btn = $('btnSkip'); btn.disabled = !voting;
+  if (S.myVote !== undefined) btn.textContent = 'Vote cast ✔'; else if (!S.alive) btn.textContent = 'You are dead — ghosts cannot vote'; else if (m.sub === 'discuss') btn.textContent = 'Discussion… voting opens soon';
+  else if (S.sel != null) btn.textContent = `Confirm vote: ${S.players.get(S.sel).name}`; else btn.textContent = 'Skip vote';
+}
+function tickMeeting() {
+  const m = S.meeting; if (!m) return;
+  const end = m.sub === 'discuss' ? m.discussEnd : m.voteEnd; const left = Math.max(0, Math.round((end - (Date.now() - S.clockSkew)) / 1000));
+  $('mTimer').textContent = (m.sub === 'discuss' ? 'Discuss ' : 'Vote ') + left + 's';
+  document.querySelectorAll('#mPlayers .pl').forEach((el) => { el.classList.toggle('speaking', el.dataset.id == S.id ? voice.isSpeaking(0) : voice.isSpeaking(+el.dataset.id)); });
+}
+function addChat(m) {
+  const target = S.phase === 'meeting' ? $('chatLog') : S.phase === 'lobby' ? $('lobbyLog') : null; if (!target) return;
+  const d = document.createElement('div'); if (m.ghost) d.className = 'gh';
+  d.innerHTML = `<b style="color:${CONST.COLORS[m.color][1]}">${esc(m.name)}${m.ghost ? ' ☠' : ''}:</b>${esc(m.text)}`; target.appendChild(d); target.scrollTop = target.scrollHeight;
+}
+
+// ----- ejection cinematic -----
+let ejectAnim = null;
+function stopEject() { ejectAnim = null; }
+function drawChar(ctx, x, y, s, rot, color) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(rot); ctx.fillStyle = color; ctx.strokeStyle = 'rgba(0,0,0,.5)'; ctx.lineWidth = s * 0.04;
+  ctx.beginPath(); ctx.roundRect(-0.26 * s, -0.42 * s, 0.52 * s, 0.84 * s, 0.26 * s); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.fillRect(-0.12 * s, 0.34 * s, 0.09 * s, 0.2 * s); ctx.fillRect(0.03 * s, 0.34 * s, 0.09 * s, 0.2 * s);
+  ctx.fillStyle = '#fff'; for (const ex of [-0.1, 0.1]) { ctx.beginPath(); ctx.ellipse(ex * s, -0.18 * s, 0.075 * s, 0.09 * s, 0, 0, 7); ctx.fill(); ctx.fillStyle = '#111'; ctx.beginPath(); ctx.arc(ex * s + 0.02 * s, -0.17 * s, 0.035 * s, 0, 7); ctx.fill(); ctx.fillStyle = '#fff'; }
+  ctx.restore();
+}
+function drawEject(nowMs) {
+  const a = ejectAnim; if (!a) return; const cv = $('ejectCanvas'); const w = cv.clientWidth, h = cv.clientHeight; if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  const ctx = cv.getContext('2d'), t = (nowMs - a.t0) / 1000;
+  ctx.fillStyle = '#02040a'; ctx.fillRect(0, 0, w, h);
+  for (const st of a.stars) { const x = ((st.x - t * st.v * 120) % w + w) % w; ctx.fillStyle = `rgba(255,255,255,${st.a})`; ctx.fillRect(x, st.y * h, st.s, st.s); }
+  if (a.color) { const p = Math.min(1, t / 3.6); const x = -0.1 * w + p * 1.2 * w, y = h * 0.42 + Math.sin(t * 1.6) * h * 0.05 - p * h * 0.08; drawChar(ctx, x, y, Math.min(w, h) * 0.22 * (1 - p * 0.35), t * 4.2, a.color); }
+}
+function showResult(m) {
+  if (!S.meeting) return; S.meeting.sub = 'result'; sfx.eject();
+  const tally = {}; for (const v of m.votes) tally[v.target] = (tally[v.target] || 0) + 1;
+  const parts = Object.entries(tally).map(([k, n]) => `${k === 'skip' ? 'Skip' : esc((S.players.get(+k) || { name: '?' }).name)}: ${n}`).join(' · ');
+  let head;
+  if (m.ejected == null) head = m.tie ? 'Tie — no one was ejected.' : 'No one was ejected.';
+  else head = `${esc(m.name)} was ejected.` + (m.impostor === true ? '<br><span style="color:#ff5b5b">They WERE an Impostor.</span>' : m.impostor === false ? '<br><span style="color:#7ad9ff">They were NOT an Impostor.</span>' : '');
+  const el = $('mResult'); el.classList.remove('hidden'); $('ejectText').innerHTML = `<div>${head}</div><div class="votes">${parts || 'No votes were cast'}</div>`;
+  $('ejectText').style.opacity = 0; setTimeout(() => { $('ejectText').style.transition = 'opacity .8s'; $('ejectText').style.opacity = 1; }, m.ejected != null ? 2600 : 200);
+  ejectAnim = { t0: performance.now(), color: m.ejected != null ? CONST.COLORS[m.color][1] : null, stars: Array.from({ length: 140 }, () => ({ x: Math.random() * 2000, y: Math.random(), v: 0.3 + Math.random(), s: 1 + Math.random() * 2, a: 0.4 + Math.random() * 0.6 })) };
+  const p = S.players.get(m.ejected); if (p) p.al = false;
+}
+
+// =====================================================================================
+// end
+// =====================================================================================
+function showEnd(m) {
+  S.phase = 'ended'; closeTask(); closeCams(); closeAdmin(); sfx.stopSiren(); $('redFlash').classList.remove('on'); $('meeting').classList.add('hidden'); $('hud').classList.add('hidden'); $('sabMenu').classList.add('hidden'); stopEject();
+  const crewWon = m.winner === 'crew'; $('end').classList.remove('hidden');
+  $('endTitle').textContent = crewWon ? 'CREWMATES WIN' : 'IMPOSTORS WIN'; $('endTitle').className = crewWon ? 'win-crew' : 'win-imp'; $('endReason').textContent = m.reason;
+  $('endRoles').innerHTML = m.roles.map((r) => `<div class="${r.role === 'imp' ? 'imp' : ''}"><span style="color:${CONST.COLORS[r.color][1]}">●</span> ${esc(r.name)} — ${r.role === 'imp' ? 'Impostor' : 'Crewmate'}${r.alive ? '' : ' ☠'}</div>`).join('');
+  const host = S.hostId === S.id; $('btnAgain').classList.toggle('hidden', !host); $('endWait').classList.toggle('hidden', host);
+  (crewWon === (S.role === 'crew')) ? sfx.win() : sfx.lose();
+}
+
+// =====================================================================================
+// voice gating (who can I hear right now?)
+// =====================================================================================
+function gainFor(id) {
+  const p = S.players.get(id); if (!p || p.left) return 0;
+  if (S.phase === 'lobby' || S.phase === 'ended' || S.phase === 'menu') return 1;
+  if (S.phase === 'meeting') return !p.al && S.alive ? 0 : 1;
+  if (!p.al) return S.alive ? 0 : 1;
+  if (!p.vis) return 0;
+  if (S.inVent && S.role === 'imp') return 0.5;
+  const d = dist2(S.me.x, S.me.z, p.tx, p.tz); return Math.max(0, Math.min(1, 1 - (d - 3) / 11));
+}
+setInterval(() => {
+  for (const id of voice.peers.keys()) voice.setGain(id, gainFor(id));
+  if (S.phase === 'meeting') tickMeeting();
+  if (S.phase === 'lobby') document.querySelectorAll('#plist .pr').forEach((el) => el.classList.toggle('speaking', el.dataset.id == S.id ? voice.isSpeaking(0) : voice.isSpeaking(+el.dataset.id)));
+}, 100);
+function updateMuteBtn() { $('btnMute').textContent = !voice.micOk ? '🎤✕ No mic' : voice.muted ? '🔇 Muted' : '🎤 Mic on'; }
+
+// =====================================================================================
+// input bindings
+// =====================================================================================
+function cycleView() { const m = world.cycleMode(); $('btnView').textContent = VIEW_LABEL[m]; if (m === 'fpp') world.fppPitch = 0; toast(VIEW_LABEL[m].slice(3), 1200); }
+function bindUi() {
+  $('btnCreate').onclick = () => enter('create'); $('btnJoin').onclick = () => enter('join');
+  $('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') enter('join'); }); $('name').addEventListener('keydown', (e) => { if (e.key === 'Enter') enter($('code').value ? 'join' : 'create'); });
+  $('btnBrowse').onclick = async () => {
+    $('publicList').innerHTML = '<div class="tiny">Looking…</div>';
+    try { const list = await (await fetch('/api/rooms')).json();
+      $('publicList').innerHTML = list.length ? list.map((r) => `<div class="pub"><span>${esc(r.host)}'s game · ${r.players}/${r.max}</span><button class="mini" data-c="${r.code}">Join</button></div>`).join('') : '<div class="tiny">No public games right now. Create one and tick “Public room”.</div>';
+      $('publicList').querySelectorAll('button').forEach((b) => { b.onclick = () => { $('code').value = b.dataset.c; enter('join'); }; });
+    } catch { $('publicList').innerHTML = '<div class="tiny">Could not load the list.</div>'; }
+  };
+  $('howto').onclick = (e) => { e.preventDefault(); $('howtoBox').classList.remove('hidden'); }; $('howtoClose').onclick = () => $('howtoBox').classList.add('hidden');
+  $('btnStart').onclick = $('btnStartTop').onclick = () => { sfx.init(); net.send({ t: 'start' }); }; $('btnAgain').onclick = () => net.send({ t: 'again' });
+  $('copyLink').onclick = () => { const url = `${location.origin}/?room=${S.code}`; navigator.clipboard && navigator.clipboard.writeText(url); $('copyLink').textContent = 'Copied!'; setTimeout(() => { $('copyLink').textContent = 'Copy invite link'; }, 1500); };
+  $('lobbyToggle').onclick = () => $('lobbySide').classList.toggle('open');
+  $('lobbyChatForm').onsubmit = (e) => { e.preventDefault(); const v = $('lobbyChatInput').value.trim(); if (v) net.send({ t: 'chat', text: v }); $('lobbyChatInput').value = ''; };
+  $('btnMute').onclick = () => { voice.setMuted(!voice.muted); updateMuteBtn(); };
+  $('btnSfx').onclick = () => { $('btnSfx').textContent = sfx.toggle() ? '🔊' : '🔇'; };
+  $('btnGfx').onclick = () => { const q = world.quality === 'high' ? 'low' : 'high'; world.setQuality(q); $('btnGfx').textContent = 'Gfx: ' + q; };
+  $('btnView').onclick = cycleView; $('btnHudMenu').onclick = () => $('voiceBar').classList.toggle('open');
+  $('btnFs').onclick = () => { const d = document, el = d.documentElement; if (d.fullscreenElement || d.webkitFullscreenElement) (d.exitFullscreen || d.webkitExitFullscreen).call(d); else { const p = (el.requestFullscreen || el.webkitRequestFullscreen).call(el); if (p && p.then) p.then(() => screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape').catch(() => {})).catch(() => {}); } };
+  $('btnMap').onclick = () => toggleMap(); $('minimap').onclick = () => toggleMap(); $('fullmap').onclick = () => toggleMap(false);
+  $('mapClose').onclick = () => toggleMap(false); $('adminClose').onclick = closeAdmin; $('camsClose').onclick = closeCams;
+  $('taskClose').onclick = closeTask; $('sabClose').onclick = () => $('sabMenu').classList.add('hidden');
+  $('taskList').onclick = () => $('taskList').classList.toggle('collapsed');
+  $('sabMenu').querySelectorAll('button[data-k]').forEach((b) => { b.onclick = () => { net.send({ t: 'sabotage', kind: b.dataset.k }); $('sabMenu').classList.add('hidden'); }; });
+  $('aUse').onclick = doUse; $('aKill').onclick = doKill; $('aReport').onclick = doReport; $('aVent').onclick = doVent; $('aSabotage').onclick = doSabotage;
+  $('btnSkip').onclick = () => { if (S.meeting && S.meeting.sub === 'vote' && S.alive && S.myVote === undefined) { S.myVote = S.sel == null ? 'skip' : S.sel; net.send({ t: 'vote', target: S.myVote }); renderMeeting(); } };
+  $('chatForm').onsubmit = (e) => { e.preventDefault(); const v = $('chatInput').value.trim(); if (v) net.send({ t: 'chat', text: v }); $('chatInput').value = ''; };
+
+  addEventListener('keydown', (e) => {
+    if (e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') return;
+    const k = e.key.toLowerCase();
+    if (k === 'tab') { e.preventDefault(); if (S.phase === 'play') toggleMap(); return; }
+    if (k === 'escape') { closeTask(); closeCams(); closeAdmin(); $('sabMenu').classList.add('hidden'); toggleMap(false); return; }
+    if ('wasd'.includes(k) || k.startsWith('arrow')) { S.keys.add(k); e.preventDefault(); return; }
+    if (k === 'e' || k === ' ') { e.preventDefault(); doUse(); } else if (k === 'r') doReport(); else if (k === 'f') doKill(); else if (k === 'v') doVent();
+    else if (k === 't') doSabotage(); else if (k === 'c') cycleView(); else if (k === 'm') { voice.setMuted(!voice.muted); updateMuteBtn(); }
+    else if (k === '[') world.yaw -= 0.25; else if (k === ']') world.yaw += 0.25;
+  });
+  addEventListener('keyup', (e) => S.keys.delete(e.key.toLowerCase())); addEventListener('blur', () => S.keys.clear());
+  for (const ev of ['gesturestart', 'gesturechange']) document.addEventListener(ev, (e) => e.preventDefault());
+
+  const cv = $('c'); let drag = null;
+  cv.addEventListener('contextmenu', (e) => e.preventDefault());
+  cv.addEventListener('pointerdown', (e) => { sfx.init(); drag = { x: e.clientX, y: e.clientY, id: e.pointerId }; cv.setPointerCapture(e.pointerId); });
+  cv.addEventListener('pointermove', (e) => {
+    if (!drag || drag.id !== e.pointerId) return; const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY;
+    world.yaw -= dx * 0.006;
+    if (world.mode === 'fpp') world.fppPitch = Math.max(-0.9, Math.min(0.9, world.fppPitch - dy * 0.004));
+    else if (world.mode === 'tpp') world.pitch = Math.max(0.45, Math.min(1.3, world.pitch + dy * 0.004));
+  });
+  cv.addEventListener('pointerup', () => { drag = null; }); cv.addEventListener('pointercancel', () => { drag = null; });
+  cv.addEventListener('wheel', (e) => { e.preventDefault(); const s = Math.sign(e.deltaY); if (world.mode === 'top') world.topDist = Math.max(9, Math.min(28, world.topDist + s * 1.5)); else world.dist = Math.max(5, Math.min(15, world.dist + s * 0.8)); }, { passive: false });
+  // pinch zoom (touch)
+  const pts = new Map(); let pinch = 0;
+  cv.addEventListener('pointerdown', (e) => { pts.set(e.pointerId, e); }); cv.addEventListener('pointerup', (e) => { pts.delete(e.pointerId); pinch = 0; });
+  cv.addEventListener('pointermove', (e) => { if (!pts.has(e.pointerId)) return; pts.set(e.pointerId, e); if (pts.size === 2) { const [a, b] = [...pts.values()]; const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); if (pinch) { const k = pinch / d; if (world.mode === 'top') world.topDist = Math.max(9, Math.min(28, world.topDist * k)); else world.dist = Math.max(5, Math.min(15, world.dist * k)); } pinch = d; } });
+
+  // virtual joystick
+  const joy = $('joy'), knob = $('joyKnob'); let jid = null;
+  const jmove = (e) => { const r = joy.getBoundingClientRect(); let x = (e.clientX - r.left - r.width / 2) / (r.width / 2), y = (e.clientY - r.top - r.height / 2) / (r.height / 2); const l = Math.hypot(x, y); if (l > 1) { x /= l; y /= l; } S.joy.x = x; S.joy.y = -y; knob.style.left = (40 + x * 40) + 'px'; knob.style.top = (40 + y * 40) + 'px'; };
+  joy.addEventListener('pointerdown', (e) => { jid = e.pointerId; joy.setPointerCapture(jid); jmove(e); sfx.init(); });
+  joy.addEventListener('pointermove', (e) => { if (e.pointerId === jid) jmove(e); });
+  const jend = (e) => { if (e.pointerId !== jid) return; jid = null; S.joy.x = S.joy.y = 0; knob.style.left = '40px'; knob.style.top = '40px'; };
+  joy.addEventListener('pointerup', jend); joy.addEventListener('pointercancel', jend);
+
+  // portrait hint on phones
+  const hint = () => $('rotateHint').classList.toggle('hidden', !(touch && innerHeight > innerWidth && innerWidth < 700 && !sessionStorage.getItem('crew3d.hint')));
+  $('rotateOk').onclick = () => { sessionStorage.setItem('crew3d.hint', 1); hint(); }; addEventListener('resize', hint); hint();
+  updateMuteBtn();
+}
