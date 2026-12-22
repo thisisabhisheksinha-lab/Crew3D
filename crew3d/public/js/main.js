@@ -677,8 +677,8 @@ function bindUi() {
   $('chatForm').onsubmit = (e) => { e.preventDefault(); const v = $('chatInput').value.trim(); if (v) net.send({ t: 'chat', text: v }); $('chatInput').value = ''; };
 
   addEventListener('keydown', (e) => {
-    if (e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') return;
-    const k = e.key.toLowerCase();
+    if ((e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT' || e.ctrlKey || e.metaKey || e.altKey) return;
+    const k = /^Key[A-Z]$/.test(e.code) ? e.code[3].toLowerCase() : e.key.toLowerCase();
     if (k === 'tab') { e.preventDefault(); if (S.phase === 'play') toggleMap(); return; }
     if (k === 'escape') { closeTask(); closeCams(); closeAdmin(); $('sabMenu').classList.add('hidden'); toggleMap(false); return; }
     if ('wasd'.includes(k) || k.startsWith('arrow')) { S.keys.add(k); e.preventDefault(); return; }
@@ -686,7 +686,7 @@ function bindUi() {
     else if (k === 't') doSabotage(); else if (k === 'c') cycleView(); else if (k === 'm') { voice.setMuted(!voice.muted); updateMuteBtn(); }
     else if (k === '[') world.yaw -= 0.25; else if (k === ']') world.yaw += 0.25;
   });
-  addEventListener('keyup', (e) => S.keys.delete(e.key.toLowerCase())); addEventListener('blur', () => S.keys.clear());
+  addEventListener('keyup', (e) => S.keys.delete(/^Key[A-Z]$/.test(e.code) ? e.code[3].toLowerCase() : e.key.toLowerCase())); addEventListener('blur', () => S.keys.clear());
   for (const ev of ['gesturestart', 'gesturechange']) document.addEventListener(ev, (e) => e.preventDefault());
 
   const cv = $('c'); let drag = null;
