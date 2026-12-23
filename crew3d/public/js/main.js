@@ -153,8 +153,8 @@ net.on('dead', () => {
 });
 net.on('ev', (m) => { if (m.k === 'kill') { sfx.kill(); world.burst(m.x, m.z, 0xd33a3a, 22); } else if (m.k === 'vent') sfx.vent(); });
 net.on('vent', (m) => {
-  S.inVent = m.on; S.ventId = m.id || null; S.me.x = m.x; S.me.z = m.z; world.camInit = false; sfx.vent();
-  if (m.on) toast('In vent — V: next vent · E: exit', 2500);
+  S.inVent = m.on; S.ventId = m.id || null; S.me.x = m.x; S.me.z = m.z; buildVentMenu(); world.camInit = false; sfx.vent();
+  if (m.on) toast('In vent — pick a vent to travel to, or exit', 2500);
 });
 net.on('sab', (m) => {
   S.sabInfo = { kind: m.kind, stations: m.stations };
@@ -368,7 +368,7 @@ function updateHud() {
     const tgt = findKillTarget(); const ready = S.killCd <= 0;
     $('aKill').classList.toggle('off', !(tgt && ready && S.alive)); $('aKill').classList.toggle('cd', !ready);
     $('aKill').firstChild.textContent = ready ? 'KILL' : Math.ceil(S.killCd / 1000) + 's';
-    const vent = S.inVent ? true : findVent(); $('aVent').classList.toggle('off', !vent || !S.alive);
+    if (!S.inVent) $('ventMenu').classList.add('hidden'); const vent = S.inVent ? true : findVent(); $('aVent').classList.toggle('off', !vent || !S.alive);
     const canSab = S.alive; $('aSabotage').classList.toggle('off', !canSab);
     $('aSabotage').firstChild.textContent = S.sab ? 'DOORS' : S.sabCd > 0 ? 'SABOTAGE' : 'SABOTAGE';
   }
@@ -524,19 +524,33 @@ function doKill() { if (S.phase !== 'play' || S.killCd > 0) return; const t = fi
 function doReport() { if (S.phase !== 'play') return; if (findBody()) net.send({ t: 'report' }); }
 function doVent() {
   if (S.phase !== 'play' || S.role !== 'imp' || !S.alive) return;
-  if (S.inVent) { const cur = map.vents.find((v) => v.id === S.ventId); const grp = map.vents.filter((v) => v.group === cur.group); const nxt = grp[(grp.indexOf(cur) + 1) % grp.length]; if (nxt !== cur) net.send({ t: 'vent', id: nxt.id }); return; }
+  if (S.inVent) return net.send({ t: 'vent', id: null });
   const v = findVent(); if (v) net.send({ t: 'vent', id: v.id });
+}
+function buildVentMenu() {
+  const box = $('ventMenu'); if (!box) return;
+  if (!S.inVent || !S.ventId) { box.classList.add('hidden'); return; }
+  const cur = map.vents.find((v) => v.id === S.ventId); if (!cur) return;
+  const others = map.vents.filter((v) => v.group === cur.group && v.id !== cur.id);
+  box.innerHTML = '<div class="vt">In vent: ' + cur.label + ' · go to</div>' + others.map((v) => '<button data-v="' + v.id + '">' + v.label + '</button>').join('') + '<button data-v="" class="exit">Exit vent</button>';
+  box.querySelectorAll('button').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); net.send({ t: 'vent', id: b.dataset.v || null }); }; });
+  box.classList.remove('hidden');
 }
 function doSabotage() { if (S.phase !== 'play' || S.role !== 'imp' || !S.alive) return; buildDoorBtns(); $('sabMenu').classList.remove('hidden'); }
 let doorRefresh = 0;
 function buildDoorBtns() {
   const rooms = [...new Set(map.doors.map((d) => d.room))];
-  const render = () => {
-    const now = Date.now(); $('doorBtns').innerHTML = rooms.map((r) => { const left = Math.ceil(((S.doorReady[r] || 0) - now) / 1000); return `<button class="doorbtn" data-r="${r}" ${left > 0 ? 'disabled' : ''}>🚪 ${r}${left > 0 ? ' (' + left + 's)' : ''}</button>`; }).join('');
-    $('doorBtns').querySelectorAll('button').forEach((b) => { b.onclick = () => { net.send({ t: 'doors', room: b.dataset.r }); S.doorReady[b.dataset.r] = Date.now() + 38000; $('sabMenu').classList.add('hidden'); clearInterval(doorRefresh); }; });
+  const box = $('doorBtns');
+  if (box.dataset.built !== '1') {
+    box.innerHTML = rooms.map((r) => '<button class="doorbtn" data-r="' + r + '"></button>').join(''); box.dataset.built = '1';
+    box.querySelectorAll('button').forEach((b) => { b.onclick = () => { net.send({ t: 'doors', room: b.dataset.r }); S.doorReady[b.dataset.r] = Date.now() + 38000; $('sabMenu').classList.add('hidden'); clearInterval(doorRefresh); }; });
+  }
+  const render = () => {  // update labels in place: rebuilding the buttons every second broke touch scrolling
+    const now = Date.now();
+    box.querySelectorAll('button').forEach((b) => { const r = b.dataset.r, left = Math.ceil(((S.doorReady[r] || 0) - now) / 1000); const t = '🚪 ' + r + (left > 0 ? ' (' + left + 's)' : ''); if (b.textContent !== t) b.textContent = t; b.disabled = left > 0; });
   };
   render(); clearInterval(doorRefresh); doorRefresh = setInterval(() => { if ($('sabMenu').classList.contains('hidden')) clearInterval(doorRefresh); else render(); }, 1000);
-  $('sabMenu').querySelectorAll('button[data-k]').forEach((b) => { b.disabled = !!S.sab || S.sabCd > 0; b.firstChild.nodeValue = b.firstChild.nodeValue; });
+  $('sabMenu').querySelectorAll('button[data-k]').forEach((b) => { b.disabled = !!S.sab || S.sabCd > 0; });
 }
 
 // =====================================================================================
@@ -699,11 +713,11 @@ function bindUi() {
     else if (world.mode === 'tpp') world.pitch = Math.max(0.45, Math.min(1.3, world.pitch + dy * 0.004));
   });
   cv.addEventListener('pointerup', () => { drag = null; }); cv.addEventListener('pointercancel', () => { drag = null; });
-  cv.addEventListener('wheel', (e) => { e.preventDefault(); const s = Math.sign(e.deltaY); if (world.mode === 'top') world.topDist = Math.max(9, Math.min(28, world.topDist + s * 1.5)); else world.dist = Math.max(5, Math.min(15, world.dist + s * 0.8)); }, { passive: false });
+  cv.addEventListener('wheel', (e) => { e.preventDefault(); const s = Math.sign(e.deltaY); if (world.mode === 'top') world.topDist = Math.max(12, Math.min(56, world.topDist + s * 3)); else world.dist = Math.max(5, Math.min(15, world.dist + s * 0.8)); }, { passive: false });
   // pinch zoom (touch)
   const pts = new Map(); let pinch = 0;
   cv.addEventListener('pointerdown', (e) => { pts.set(e.pointerId, e); }); cv.addEventListener('pointerup', (e) => { pts.delete(e.pointerId); pinch = 0; });
-  cv.addEventListener('pointermove', (e) => { if (!pts.has(e.pointerId)) return; pts.set(e.pointerId, e); if (pts.size === 2) { const [a, b] = [...pts.values()]; const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); if (pinch) { const k = pinch / d; if (world.mode === 'top') world.topDist = Math.max(9, Math.min(28, world.topDist * k)); else world.dist = Math.max(5, Math.min(15, world.dist * k)); } pinch = d; } });
+  cv.addEventListener('pointermove', (e) => { if (!pts.has(e.pointerId)) return; pts.set(e.pointerId, e); if (pts.size === 2) { const [a, b] = [...pts.values()]; const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); if (pinch) { const k = pinch / d; if (world.mode === 'top') world.topDist = Math.max(12, Math.min(56, world.topDist * k)); else world.dist = Math.max(5, Math.min(15, world.dist * k)); } pinch = d; } });
 
   // virtual joystick
   const joy = $('joy'), knob = $('joyKnob'); let jid = null;

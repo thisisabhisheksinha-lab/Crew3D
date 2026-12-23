@@ -13,7 +13,7 @@ export class World {
     this.scene.background = new THREE.Color(0x02040a);
     this.scene.fog = new THREE.Fog(0x000000, 500, 1000);
     this.cam = new THREE.PerspectiveCamera(55, 1, 0.1, 400);
-    this.yaw = 0.0; this.pitch = 0.95; this.dist = 8.5; this.mode = 'tpp'; this.topDist = 17; this.fppPitch = 0; this.shake = 0;
+    this.yaw = 0.0; this.pitch = 0.95; this.dist = 8.5; this.mode = 'tpp'; this.topDist = 42; this.fppPitch = 0; this.shake = 0;
     this.camPos = new THREE.Vector3(); this.camInit = false;
     this.scene.add(new THREE.HemisphereLight(0xdfe9ff, 0x556070, 1.15));
     const sun = new THREE.DirectionalLight(0xffffff, 1.0); sun.position.set(30, 60, 20); this.scene.add(sun);

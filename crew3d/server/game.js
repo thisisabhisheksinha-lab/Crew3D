@@ -16,6 +16,22 @@ const RESULT_TIME = 8000;
 const DOOR_TIME = 10000, DOOR_CD = 25000, DISC_GRACE = 90000;
 const token = () => Array.from({ length: 16 }, () => ((Math.random() * 16) | 0).toString(16)).join('');
 const dist = (ax, az, bx, bz) => Math.hypot(ax - bx, az - bz);
+// A spot in the open near a vent (so players never pop out flush against / inside a wall)
+function clearanceOf(nav, x, z, cap = 1.8) {
+  for (let r = 0.2; r <= cap; r += 0.2) for (let a = 0; a < 360; a += 15) { const t = a * Math.PI / 180; if (!nav.walkable(x + r * Math.cos(t), z + r * Math.sin(t))) return r; }
+  return cap;
+}
+function safeStand(nav, pos) {
+  const [x, z] = pos; let best = [x, z], bc = clearanceOf(nav, x, z);
+  if (bc >= 1.5) return best;
+  for (let r = 0.3; r <= 1.6; r += 0.3) for (let a = 0; a < 360; a += 20) {
+    const t = a * Math.PI / 180, px = x + r * Math.cos(t), pz = z + r * Math.sin(t);
+    if (!nav.walkable(px, pz)) continue; const c = clearanceOf(nav, px, pz);
+    if (c > bc + 0.05) { bc = c; best = [px, pz]; }
+  }
+  return best;
+}
+
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = (Math.random() * (i + 1)) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
@@ -31,6 +47,7 @@ export class Room {
     this.created = Date.now();
     this.stationById = new Map(map.tasks.map((t) => [t.id, t]));
     this.ventById = new Map(map.vents.map((v) => [v.id, v]));
+    for (const v of map.vents) if (!v.stand) v.stand = safeStand(nav, v.pos);
   }
 
   // ---------- helpers ----------
@@ -278,6 +295,7 @@ export class Room {
       this.broadcast({ t: 'ev', k: 'vent', x: p.x, z: p.z }, (q) => q.id !== p.id && dist(q.x, q.z, p.x, p.z) < 12);
     } else if (id == null) {
       p.inVent = false; const v = this.ventById.get(p.ventId); p.ventId = null;
+      if (v && v.stand) { const nx = this.nav.walkable(v.stand[0], v.stand[1]) ? v.stand : v.pos; p.x = nx[0]; p.z = nx[1]; }
       this.send(p, { t: 'vent', on: false, x: p.x, z: p.z });
       this.broadcast({ t: 'ev', k: 'vent', x: v.pos[0], z: v.pos[1] }, (q) => q.id !== p.id && dist(q.x, q.z, v.pos[0], v.pos[1]) < 12);
     } else {
