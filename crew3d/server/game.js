@@ -5,17 +5,16 @@ import { randomBytes } from 'node:crypto';
 const MIN_PLAYERS = 3;
 export const DEFAULT_SETTINGS = {
   maxPlayers: 12, impostors: 1, killCooldown: 25, speed: 1, tasks: 6,
-  discuss: 15, vote: 45, emergencies: 1, confirmEjects: true, impostorVision: 1.5,
-  engineers: 1, scientists: 1, guardians: 1, detectives: 1, trackers: 1, noisemakers: 1,
-  shapeshifters: 1, phantoms: 1, cleaners: 1,
+  discuss: 15, vote: 45, emergencies: 1, confirmEjects: true,
 };
+const IMP_VISION = 1.5;
+const CREW_ROLES = ['engineer', 'scientist', 'guardian', 'detective', 'tracker', 'noisemaker'];
+const IMP_ROLES = ['shapeshifter', 'phantom', 'cleaner'];
 const LIMITS = {
   maxPlayers: [3, 12], impostors: [1, 3], killCooldown: [10, 60], speed: [0.75, 1.5], tasks: [2, 12],
-  discuss: [0, 60], vote: [15, 120], emergencies: [0, 3], impostorVision: [1, 2.5],
-  engineers: [0, 2], scientists: [0, 2], guardians: [0, 2], detectives: [0, 2], trackers: [0, 2], noisemakers: [0, 2],
-  shapeshifters: [0, 2], phantoms: [0, 2], cleaners: [0, 2],
+  discuss: [0, 60], vote: [15, 120], emergencies: [0, 3],
 };
-const INT_KEYS = new Set(['maxPlayers', 'impostors', 'killCooldown', 'tasks', 'discuss', 'vote', 'emergencies', 'engineers', 'scientists', 'guardians', 'detectives', 'trackers', 'noisemakers', 'shapeshifters', 'phantoms', 'cleaners']);
+const INT_KEYS = new Set(['maxPlayers', 'impostors', 'killCooldown', 'tasks', 'discuss', 'vote', 'emergencies']);
 const ENG_VENTS = 2, ENG_VENT_TIME = 25000, SCI_SCANS = 2, GUARD_SHIELDS = 1, SHIELD_TIME = 12000, DET_CD = 8000, NEAR_R = 10;
 const SHIFT_TIME = 25000, SHIFT_CD = 30000, PHANTOM_TIME = 8000, PHANTOM_CD = 30000, CLEAN_CD = 25000, TRACK_TIME = 25000, TRACK_USES = 2, TRACK_R = 10, ALERT_MS = 10000;
 const SAB_COOLDOWN = 30000;
@@ -139,23 +138,12 @@ export class Room {
     const nImp = clamp(this.settings.impostors | 0, 1, maxImp);
     const order = shuffle([...ps]);
     order.forEach((q, i) => { q.role = i < nImp ? 'imp' : 'crew'; q.sub = null; });
-    // special crewmate roles: never more than half of the crew
+    // Random special roles: every impostor gets a different impostor role, and up to half of the crew get a different crew role.
     const crewOrder = order.filter((q) => q.role === 'crew');
-    const wants = [];
-    for (let i = 0; i < this.settings.engineers; i++) wants.push('engineer');
-    for (let i = 0; i < this.settings.scientists; i++) wants.push('scientist');
-    for (let i = 0; i < this.settings.guardians; i++) wants.push('guardian');
-    for (let i = 0; i < this.settings.detectives; i++) wants.push('detective');
-    for (let i = 0; i < this.settings.trackers; i++) wants.push('tracker');
-    for (let i = 0; i < this.settings.noisemakers; i++) wants.push('noisemaker');
-    const subs = shuffle(wants).slice(0, Math.floor(crewOrder.length / 2));
-    subs.forEach((s, i) => { crewOrder[i].sub = s; });
+    shuffle([...CREW_ROLES]).slice(0, Math.floor(crewOrder.length / 2)).forEach((s, i) => { crewOrder[i].sub = s; });
     const impOrder = order.filter((q) => q.role === 'imp');
-    const iwants = [];
-    for (let i = 0; i < this.settings.shapeshifters; i++) iwants.push('shapeshifter');
-    for (let i = 0; i < this.settings.phantoms; i++) iwants.push('phantom');
-    for (let i = 0; i < this.settings.cleaners; i++) iwants.push('cleaner');
-    shuffle(iwants).slice(0, impOrder.length).forEach((s, i) => { impOrder[i].sub = s; });
+    const iroles = shuffle([...IMP_ROLES]);
+    impOrder.forEach((q, i) => { q.sub = iroles[i % iroles.length]; });
     const catalog = this.map.tasks;
     ps.forEach((q, i) => {
       const sp = this.spawnPos(i); q.x = sp[0]; q.z = sp[1]; q.alive = true; q.left = false; q.inVent = false; q.ventId = null;
@@ -258,7 +246,7 @@ export class Room {
 
   visionRadius(p) {
     if (!p.alive || this.phase !== 'play') return Infinity;
-    if (p.role === 'imp') return CONST.VIEW_CREW * this.settings.impostorVision;
+    if (p.role === 'imp') return CONST.VIEW_CREW * IMP_VISION;
     if (this.sab && this.sab.kind === 'lights') return CONST.VIEW_LIGHTS_OUT;
     return CONST.VIEW_CREW;
   }

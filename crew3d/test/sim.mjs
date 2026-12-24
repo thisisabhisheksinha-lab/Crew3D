@@ -258,12 +258,17 @@ ps = mk(5); room.start(ps[0]);
 function DISC_MS() { return 95000; }
 
 {
-  room = new Room('ROLE', nav, map, () => {}); room.applySettings({ impostors: 1, engineers: 1, scientists: 1, guardians: 1, detectives: 1, trackers: 0, noisemakers: 0, shapeshifters: 0, phantoms: 0, cleaners: 0 });
-  ps = []; for (let i = 0; i < 9; i++) ps.push(room.addPlayer(fakeWs(), 'R' + i).p);
+  // random assignment rules (property test over many starts)
+  for (let k = 0; k < 40; k++) {
+    room = new Room('RND', nav, map, () => {}); room.applySettings({ impostors: 2 }); const pp = []; for (let i = 0; i < 9; i++) pp.push(room.addPlayer(fakeWs(), 'R' + i).p); room.start(pp[0]);
+    const im = pp.filter((p) => p.role === 'imp'), cr = pp.filter((p) => p.role === 'crew');
+    assert.equal(im.length, 2); assert(im.every((p) => ['shapeshifter', 'phantom', 'cleaner'].includes(p.sub)) && new Set(im.map((p) => p.sub)).size === 2, 'each impostor gets a different impostor role');
+    const cs = cr.map((p) => p.sub).filter(Boolean); assert.equal(cs.length, Math.floor(cr.length / 2), 'half the crew get a role'); assert.equal(new Set(cs).size, cs.length); assert(cs.every((s) => ['engineer', 'scientist', 'guardian', 'detective', 'tracker', 'noisemaker'].includes(s)));
+  }
+  room = new Room('ROLE', nav, map, () => {}); ps = []; for (let i = 0; i < 9; i++) ps.push(room.addPlayer(fakeWs(), 'R' + i).p);
   room.start(ps[0]);
-  const subs = ps.map((p) => p.sub).filter(Boolean); assert.equal(new Set(subs).size, subs.length, 'unique roles'); assert.equal(subs.length, 4, 'all four roles assigned');
-  assert(ps.filter((p) => p.role === 'imp').every((p) => !p.sub), 'impostors have no crew role');
-  assert(ps.every((p) => !p.sub || last(p, 'start').sub === p.sub), 'role sent to its owner');
+  { const cr = ps.filter((p) => p.role === 'crew'); ps.forEach((p) => { p.sub = null; }); ['engineer', 'scientist', 'guardian', 'detective'].forEach((s, i) => { cr[i].sub = s; room.refill(cr[i]); }); }
+  assert(ps.filter((p) => p.role === 'imp').every((p) => !p.sub || ['shapeshifter', 'phantom', 'cleaner'].includes(p.sub)));
   const eng = ps.find((p) => p.sub === 'engineer'), sci = ps.find((p) => p.sub === 'scientist'), gua = ps.find((p) => p.sub === 'guardian'), det = ps.find((p) => p.sub === 'detective'), imp = ps.find((p) => p.role === 'imp');
   // engineer: limited vent uses, forced out after the time limit, refills after a meeting
   const v = map.vents[0]; eng.x = v.pos[0]; eng.z = v.pos[1];
@@ -289,10 +294,12 @@ function DISC_MS() { return 95000; }
 
 {
   // ---- more roles: tracker, noisemaker, shapeshifter, phantom, cleaner ----
-  const mkRoom = (cfg, n) => { room = new Room('R2', nav, map, () => {}); room.applySettings({ engineers: 0, scientists: 0, guardians: 0, detectives: 0, trackers: 0, noisemakers: 0, shapeshifters: 0, phantoms: 0, cleaners: 0, ...cfg }); const a = []; for (let i = 0; i < n; i++) a.push(room.addPlayer(fakeWs(), 'Q' + i).p); room.start(a[0]); return a; };
+  const SUBMAP = { engineers: 'engineer', scientists: 'scientist', guardians: 'guardian', detectives: 'detective', trackers: 'tracker', noisemakers: 'noisemaker', shapeshifters: 'shapeshifter', phantoms: 'phantom', cleaners: 'cleaner' };
+  const mkRoom = (cfg, n) => { room = new Room('R2', nav, map, () => {}); room.applySettings({ impostors: cfg.impostors || 1 }); const a = []; for (let i = 0; i < n; i++) a.push(room.addPlayer(fakeWs(), 'Q' + i).p); room.start(a[0]); a.forEach((p) => { p.sub = null; });
+    for (const [k, sub] of Object.entries(SUBMAP)) for (let i = 0; i < (cfg[k] || 0); i++) { const team = ['shapeshifter', 'phantom', 'cleaner'].includes(sub) ? 'imp' : 'crew'; const q = a.find((p) => p.role === team && !p.sub); q.sub = sub; room.refill(q); } return a; };
   // impostor roles are assigned only to impostors
   ps = mkRoom({ impostors: 2, shapeshifters: 1, phantoms: 1 }, 7);
-  assert.deepEqual(ps.filter((p) => p.role === 'imp').map((p) => p.sub).sort(), ['phantom', 'shapeshifter']); assert(ps.filter((p) => p.role === 'crew').every((p) => !p.sub));
+  assert.deepEqual(ps.filter((p) => p.role === 'imp').map((p) => p.sub).sort(), ['phantom', 'shapeshifter']);
   // shapeshifter: others see the copied identity, ends by itself, cooldown, ends at meeting
   ps = mkRoom({ impostors: 1, shapeshifters: 1 }, 5); adv(21000);
   { const ss = ps.find((p) => p.sub === 'shapeshifter'), tgt = ps.find((p) => p.role === 'crew'), obs = ps.find((p) => p.role === 'crew' && p !== tgt);

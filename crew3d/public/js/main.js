@@ -12,12 +12,9 @@ const touch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
 const SETTING_DEFS = [
   ['maxPlayers', 'Max players', 3, 12, 1], ['impostors', 'Impostors', 1, 3, 1], ['speed', 'Player speed', 0.75, 1.5, 0.25],
   ['killCooldown', 'Kill cooldown (s)', 10, 60, 5], ['tasks', 'Tasks per player', 2, 12, 1], ['discuss', 'Discussion time (s)', 0, 60, 5],
-  ['vote', 'Voting time (s)', 15, 120, 5], ['emergencies', 'Emergency meetings', 0, 3, 1], ['impostorVision', 'Impostor vision', 1, 2.5, 0.25],
-  ['engineers', 'Engineers', 0, 2, 1], ['scientists', 'Scientists', 0, 2, 1], ['guardians', 'Guardian angels', 0, 2, 1], ['detectives', 'Detectives', 0, 2, 1],
-  ['trackers', 'Trackers', 0, 2, 1], ['noisemakers', 'Noisemakers', 0, 2, 1],
-  ['shapeshifters', 'Shapeshifters (impostor)', 0, 2, 1], ['phantoms', 'Phantoms (impostor)', 0, 2, 1], ['cleaners', 'Cleaners (impostor)', 0, 2, 1],
+  ['vote', 'Voting time (s)', 15, 120, 5], ['emergencies', 'Emergency meetings', 0, 3, 1],
 ];
-const DEFAULTS = { maxPlayers: 12, impostors: 1, speed: 1, killCooldown: 25, tasks: 6, discuss: 15, vote: 45, emergencies: 1, impostorVision: 1.5, engineers: 1, scientists: 1, guardians: 1, detectives: 1, trackers: 1, noisemakers: 1, shapeshifters: 1, phantoms: 1, cleaners: 1, confirmEjects: true, public: false };
+const DEFAULTS = { maxPlayers: 12, impostors: 1, speed: 1, killCooldown: 25, tasks: 6, discuss: 15, vote: 45, emergencies: 1, confirmEjects: true, public: false };
 const ROLE_INFO = {
   imp: ['IMPOSTOR', '#ff4d4d', 'Kill the crew without being caught.'],
   crew: ['CREWMATE', '#7ad9ff', 'Finish your tasks and find the impostors.'],

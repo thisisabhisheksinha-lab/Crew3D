@@ -52,7 +52,7 @@ Not included yet: door-closing sabotage, cameras/admin table, reconnecting mid-g
 Run the rules test with `node test/sim.mjs`.
 
 ## v3: special crewmate roles and fixes
-- **Engineer** (vents, 2 times per round, 25 s max), **Scientist** (remote admin scan, 2 per round), **Detective** (examine a body: time of death and who was nearby), **Guardian angel** (a dead guardian shields a living player from one kill). Key `Q` / ABILITY button. The host sets how many of each (0 to 2) in the lobby; never more than half the crew get a special role.
+- **Engineer** (vents, 2 times per round, 25 s max), **Scientist** (remote admin scan, 2 per round), **Detective** (examine a body: time of death and who was nearby), **Guardian angel** (a dead guardian shields a living player from one kill). Key `Q` / ABILITY button. Roles are given out randomly at the start of every game: up to half of the crew get a different special role, and every impostor gets a different impostor role. There is nothing to configure.
 - Vent networks: players choose any vent in the network from a panel.
 - Minimum 3 players. Server hardening: movement budget, message rate limit, whitelisted setting keys, host transfer, phantom-player cleanup.
 - Testing aid: start the server with `CREW3D_TEST=1` to enable a debug message used by browser tests. Never set it in production.
@@ -60,4 +60,4 @@ Run the rules test with `node test/sim.mjs`.
 ## v3.1: more roles
 - Crew: **Tracker** (follow a player on the map for 25 s, 2 per round), **Noisemaker** (everyone gets a distress signal if you are killed).
 - Impostor: **Shapeshifter** (copy a crewmate's look for 25 s), **Phantom** (invisible for 8 s, attacking breaks it), **Cleaner** (remove a body).
-- The host sets how many of each in the lobby. Impostor roles go only to impostors, crew roles only to crew (at most half the crew).
+- Impostor roles go only to impostors, crew roles only to crew. All random, no settings.
