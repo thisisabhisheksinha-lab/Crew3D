@@ -138,3 +138,7 @@ body.cams #hud, body.cams #vignette, body.cams .lobbytoggle { visibility:hidden;
 #ventMenu { position:fixed; left:50%; bottom:92px; transform:translateX(-50%); z-index:15; display:flex; flex-wrap:wrap; gap:6px; justify-content:center; max-width:min(94vw,640px); background:rgba(10,16,32,.9); border:1px solid var(--line); border-radius:12px; padding:8px; pointer-events:auto; max-height:40vh; overflow-y:auto; touch-action:pan-y; }
 #ventMenu .vt { width:100%; text-align:center; font-size:12px; opacity:.7; } #ventMenu button { padding:8px 12px; font-size:13px; } #ventMenu .exit { background:#8a2b2b; }
 #ventMenu.hidden { display:none; }
+
+/* task / end modals: always reachable on short landscape phones */
+.taskcard, #end .card { max-height:94vh; max-height:94dvh; overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; }
+@media (max-height:480px) { .taskcard { padding:10px 14px; } #end .card { padding:12px; } }

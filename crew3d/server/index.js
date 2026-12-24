@@ -49,9 +49,15 @@ wss.on('connection', (ws, req) => {
   ws.on('pong', () => { ws.isAlive = true; });
   const err = (msg) => ws.readyState === 1 && ws.send(JSON.stringify({ t: 'err', msg }));
 
+  let bucket = 60, bucketAt = Date.now();
   ws.on('message', (raw) => {
+    const nowMs = Date.now(); bucket = Math.min(60, bucket + (nowMs - bucketAt) / 1000 * 80); bucketAt = nowMs;   // ~80 msgs/s sustained
+    if (bucket < 1) return; bucket -= 1;
     let m; try { m = JSON.parse(raw); } catch { return; }
     if (!m || typeof m.t !== 'string') return;
+    try { handle(m); } catch (e) { console.error('message error', m && m.t, e); }
+  });
+  const handle = (m) => {
 
     if (!room) {
       if (m.t === 'rejoin') {
@@ -103,11 +109,19 @@ wss.on('connection', (ws, req) => {
       case 'doors': room.onDoors(me, m.room); break;
       case 'cams': room.onCams(me, !!m.on); break;
       case 'admin': room.onAdmin(me); break;
+      case 'dbg':   // test hook, only when the server is started with CREW3D_TEST=1
+        if (process.env.CREW3D_TEST === '1') {
+          if (m.op === 'tp') { me.x = m.x; me.z = m.z; me.lastPos = Date.now(); me.budget = 1; ws.send(JSON.stringify({ t: 'tp', x: m.x, z: m.z })); }
+          if (m.op === 'role') { me.role = m.role; me.sub = m.sub || null; room.refill(me); ws.send(JSON.stringify({ t: 'uses', uses: me.uses })); }
+          if (m.op === 'alive') { me.alive = !!m.on; }
+          if (m.op === 'cd') { me.killReadyAt = 0; me.abilityAt = 0; }
+        } break;
+      case 'ability': room.onAbility(me, m.target); break;
       case 'chat': room.onChat(me, m.text); break;
       case 'rtc': room.relay(me, m.to, m.data); break;
       default: break;
     }
-  });
+  };
 
   ws.on('close', () => { if (room && me && me.ws === ws) room.removePlayer(me); });
   ws.on('error', () => {});

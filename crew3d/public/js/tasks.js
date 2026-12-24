@@ -13,7 +13,7 @@ function download(root, api, label = 'Download') {
   const btn = h(`<button class="tbtn">Start ${label}</button>`); root.appendChild(btn);
   let t = 0, running = false, raf = 0, last = 0;
   const loop = (now) => {
-    const dt = (now - last) / 1000; last = now;
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
     if (!api.near()) { running = false; t = 0; set(0); say('Connection lost — stay near the console!'); btn.disabled = false; return; }
     t += dt / 8; set(t); say(`${label}ing… ${Math.floor(t * 100)}%`);
     if (t >= 1) return api.done();
@@ -43,6 +43,7 @@ function hold(root, api, label, secs) {
 
 // ---------- wires ----------
 function wires(root, api) {
+  let wiresT = 0;
   const colors = ['#e53935', '#1e88e5', '#fdd835', '#d81b9b'];
   const right = shuffle([0, 1, 2, 3]);
   const wrap = h('<div style="position:relative;height:250px"><svg width="100%" height="100%" style="position:absolute;inset:0"></svg></div>');
@@ -62,10 +63,10 @@ function wires(root, api) {
   L.forEach((n, i) => { n.onclick = () => { if (n.dataset.d) return; sel = i; api.sfx.click(); L.forEach((x) => { x.style.outline = ''; }); n.style.outline = '3px solid #fff'; }; });
   R.forEach((n, j) => { n.onclick = () => {
     if (sel == null || n.dataset.d) return;
-    if (right[j] === sel) { line(sel, j); L[sel].dataset.d = 1; n.dataset.d = 1; L[sel].style.outline = ''; sel = null; api.sfx.good(); if (++done === 4) setTimeout(api.done, 250); }
+    if (right[j] === sel) { line(sel, j); L[sel].dataset.d = 1; n.dataset.d = 1; L[sel].style.outline = ''; sel = null; api.sfx.good(); if (++done === 4 && !wiresT) wiresT = setTimeout(api.done, 250); }
     else { api.sfx.wrong(); say('Wrong colour'); setTimeout(() => say('Connect matching colours'), 700); }
   }; });
-  return () => {};
+  return () => { clearTimeout(wiresT); };
 }
 
 // ---------- swipe card ----------
@@ -128,8 +129,9 @@ function steering(root, api) {
   const c = cvs(root), ctx = c.getContext('2d'); const say = msgLine(root); let hits = 0; say('Lock onto the target: 0/4');
   let tx = 240, ty = 150, vx = 90, vy = 60, raf = 0, last = performance.now();
   const loop = (now) => {
-    const dt = (now - last) / 1000; last = now; tx += vx * dt; ty += vy * dt;
-    if (tx < 30 || tx > 450) vx = -vx; if (ty < 30 || ty > 270) vy = -vy;
+    const dt = Math.min(0.05, (now - last) / 1000); last = now; tx += vx * dt; ty += vy * dt;
+    if (tx < 30) { tx = 30; vx = Math.abs(vx); } else if (tx > 450) { tx = 450; vx = -Math.abs(vx); }
+    if (ty < 30) { ty = 30; vy = Math.abs(vy); } else if (ty > 270) { ty = 270; vy = -Math.abs(vy); }
     ctx.fillStyle = '#05080f'; ctx.fillRect(0, 0, 480, 300); ctx.strokeStyle = '#1b2a4d'; ctx.lineWidth = 1;
     for (let i = 0; i < 480; i += 40) { ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, 300); ctx.stroke(); }
     for (let i = 0; i < 300; i += 40) { ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(480, i); ctx.stroke(); }
@@ -206,20 +208,21 @@ function lever(root, api) {
 
 // ---------- sabotage fixes ----------
 function lights(root, api) {
+  let fired = false, lt = 0;
   const say = msgLine(root); say('Flip every switch on');
   const row = h('<div style="display:flex;gap:12px;justify-content:center;margin:14px 0"></div>'); root.appendChild(row);
   const st = Array.from({ length: 5 }, () => Math.random() < 0.4); if (st.every(Boolean)) st[2] = false;
-  const sw = st.map((v, i) => { const b = h('<div style="width:48px;height:110px;border-radius:10px;border:3px solid #fff;background:#0c1428;position:relative;cursor:pointer"><i style="position:absolute;left:4px;right:4px;height:46px;border-radius:7px"></i></div>'); const draw = () => { const k = b.firstChild; k.style.top = st[i] ? '4px' : '54px'; k.style.background = st[i] ? '#43a047' : '#c62828'; }; draw(); b.onclick = () => { st[i] = !st[i]; api.sfx.click(); draw(); if (st.every(Boolean)) setTimeout(api.done, 200); }; row.appendChild(b); return b; });
-  return () => {};
+  const sw = st.map((v, i) => { const b = h('<div style="width:48px;height:110px;border-radius:10px;border:3px solid #fff;background:#0c1428;position:relative;cursor:pointer"><i style="position:absolute;left:4px;right:4px;height:46px;border-radius:7px"></i></div>'); const draw = () => { const k = b.firstChild; k.style.top = st[i] ? '4px' : '54px'; k.style.background = st[i] ? '#43a047' : '#c62828'; }; draw(); b.onclick = () => { st[i] = !st[i]; api.sfx.click(); draw(); if (st.every(Boolean)) (fired || (fired = true, lt = setTimeout(api.done, 200))); }; row.appendChild(b); return b; });
+  return () => { clearTimeout(lt); };
 }
 function reactor(root, api) {
   const say = msgLine(root); say('Hold this panel. A second crewmate must hold the other panel at the same time!');
   const btn = h('<button class="tbtn" style="height:140px;font-size:28px;background:#7b1fa2">HOLD</button>'); root.appendChild(btn);
   let timer = 0, down = false;
   const set = (on) => { down = on; api.hold(on); };
-  btn.addEventListener('pointerdown', (e) => { e.preventDefault(); set(true); }); addEventListener('pointerup', () => { if (down) set(false); });
+  btn.addEventListener('pointerdown', (e) => { e.preventDefault(); set(true); }); const up = () => { if (down) set(false); }; addEventListener('pointerup', up); addEventListener('pointercancel', up);
   timer = setInterval(() => { if (down) api.hold(true); const s = api.state(); say(s && s.other ? 'Other panel is held — keep going!' : 'Waiting for the other panel…'); }, 250);
-  return () => { clearInterval(timer); if (down) api.hold(false); };
+  return () => { clearInterval(timer); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); if (down) api.hold(false); };
 }
 function o2(root, api) {
   const code = String(((Math.random() * 90000) | 0) + 10000); let typed = '';

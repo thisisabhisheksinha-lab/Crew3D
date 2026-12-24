@@ -4,6 +4,7 @@ export class Net {
   connect() {
     return new Promise((resolve, reject) => {
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+      const old = this.ws; this.ws = null; if (old) { try { old.close(); } catch {} }
       const ws = this.ws = new WebSocket(`${proto}://${location.host}/ws`);
       ws.onopen = () => resolve();
       ws.onerror = () => reject(new Error('Could not reach the game server.'));

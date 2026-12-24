@@ -10,11 +10,22 @@ const net = new Net(), sfx = new Sfx(), voice = new Voice(net, sfx);
 let world, nav, map;
 const touch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
 const SETTING_DEFS = [
-  ['maxPlayers', 'Max players', 2, 12, 1], ['impostors', 'Impostors', 1, 3, 1], ['speed', 'Player speed', 0.75, 1.5, 0.25],
+  ['maxPlayers', 'Max players', 3, 12, 1], ['impostors', 'Impostors', 1, 3, 1], ['speed', 'Player speed', 0.75, 1.5, 0.25],
   ['killCooldown', 'Kill cooldown (s)', 10, 60, 5], ['tasks', 'Tasks per player', 2, 12, 1], ['discuss', 'Discussion time (s)', 0, 60, 5],
   ['vote', 'Voting time (s)', 15, 120, 5], ['emergencies', 'Emergency meetings', 0, 3, 1], ['impostorVision', 'Impostor vision', 1, 2.5, 0.25],
+  ['engineers', 'Engineers', 0, 2, 1], ['scientists', 'Scientists', 0, 2, 1], ['guardians', 'Guardian angels', 0, 2, 1], ['detectives', 'Detectives', 0, 2, 1],
 ];
-const DEFAULTS = { maxPlayers: 12, impostors: 1, speed: 1, killCooldown: 25, tasks: 6, discuss: 15, vote: 45, emergencies: 1, impostorVision: 1.5, confirmEjects: true, public: false };
+const DEFAULTS = { maxPlayers: 12, impostors: 1, speed: 1, killCooldown: 25, tasks: 6, discuss: 15, vote: 45, emergencies: 1, impostorVision: 1.5, engineers: 1, scientists: 1, guardians: 1, detectives: 1, confirmEjects: true, public: false };
+const ROLE_INFO = {
+  imp: ['IMPOSTOR', '#ff4d4d', 'Kill the crew without being caught.'],
+  crew: ['CREWMATE', '#7ad9ff', 'Finish your tasks and find the impostors.'],
+  engineer: ['ENGINEER', '#ffb347', 'You can use the vents (2 times each round, 25 s max). Press VENT near a vent.'],
+  scientist: ['SCIENTIST', '#7dffb0', 'Press SCAN (Q) to see where everyone is, from anywhere. 2 scans each round.'],
+  guardian: ['GUARDIAN ANGEL', '#c8b6ff', 'If you die, stay close to a living player and press SHIELD (Q) to protect them from one kill.'],
+  detective: ['DETECTIVE', '#ffe066', 'Stand next to a body and press EXAMINE (Q) to learn when they died and who was nearby.'],
+};
+const roleKey = () => (S.role === 'imp' ? 'imp' : S.sub || 'crew');
+const canVentNow = () => S.role === 'imp' || S.sub === 'engineer';
 const VIEW_LABEL = { tpp: '👁 3rd person', fpp: '👁 1st person', top: '👁 Top view' };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -27,7 +38,8 @@ const S = {
   keys: new Set(), joy: { x: 0, y: 0 }, lastSend: 0, lastSent: { x: 0, z: 0 }, use: null, doorsClosed: new Set(), doorReady: {},
   camsOn: false, camsList: [], adminOn: false, clockSkew: 0, lastRoom: 'Hallway', lobbyRoster: [],
 };
-window.__crew = { S, net, voice };
+['pointerdown', 'keydown', 'touchend'].forEach((ev) => addEventListener(ev, () => { try { sfx.init(); if (voice.ctx && voice.ctx.state === 'suspended') voice.ctx.resume(); if (sfx.ctx && sfx.ctx.state === 'suspended') sfx.ctx.resume(); } catch {} }, { passive: true }));
+window.__crew = { S, net, voice, hud: () => setHudMode('play') };
 
 // =====================================================================================
 // boot
@@ -67,7 +79,11 @@ function buildPreSettings() {
   $('preGrid').innerHTML = SETTING_DEFS.map(([k, label, mn, mx, st]) => `<label>${label}<input data-k="${k}" type="number" min="${mn}" max="${mx}" step="${st}" value="${v[k]}"></label>`).join('')
     + `<label>Confirm ejects<input data-k="confirmEjects" type="checkbox" ${v.confirmEjects ? 'checked' : ''}></label><label>Public room (listed)<input data-k="public" type="checkbox" ${v.public ? 'checked' : ''}></label>`;
 }
+let entering = false;
 async function enter(mode) {
+  if (entering) return; entering = true; try { await enter2(mode); } finally { entering = false; }
+}
+async function enter2(mode) {
   const name = $('name').value.trim(); if (!name) { $('menuErr').textContent = 'Please type a name first.'; return; }
   const code = $('code').value.trim().toUpperCase();
   if (mode === 'join' && code.length !== 4) { $('menuErr').textContent = 'Enter the 4-letter room code.'; return; }
@@ -103,7 +119,7 @@ net.on('joined', (m) => {
 });
 net.on('rejoined', (m) => {
   rejoining = false; $('toast').textContent = ''; $('menu').classList.add('hidden'); $('lobby').classList.add('hidden'); $('hud').classList.remove('hidden');
-  S.id = m.id; S.code = m.code; S.hostId = m.hostId; S.settings = m.settings; S.role = m.role; S.imps = m.impostors; S.alive = m.alive; S.inVent = false;
+  S.id = m.id; S.code = m.code; S.hostId = m.hostId; S.settings = m.settings; S.role = m.role; S.sub = m.sub || null; S.uses = m.uses || 0; S.imps = m.impostors; S.alive = m.alive; S.inVent = false;
   S.me.x = m.x; S.me.z = m.z; S.tasks = m.tasks.map((t) => ({ ...t, info: map.tasks.find((x) => x.id === t.id) }));
   const ids = new Set(m.players.map((p) => p.id));
   for (const id of [...S.players.keys()]) if (!ids.has(id)) removePlayer(id);
@@ -115,12 +131,15 @@ net.on('rejoined', (m) => {
   world.setMarkers('info', [map.consoles.cams, map.consoles.admin], 0x44ddff); refreshTaskMarkers(); renderTaskList();
   if (m.phase === 'meeting' && m.meeting) {
     startMeetingUi({ ...m.meeting, players: m.players }); S.meeting.voted = new Set(m.meeting.voted); S.meeting.sub = m.meeting.sub; renderMeeting();
-  } else { S.phase = 'play'; setHudMode('play'); }
+  } else if (m.phase === 'ended') { S.phase = 'ended'; $('meeting').classList.add('hidden'); /* the server re-sends the end screen */ }
+  else { $('meeting').classList.add('hidden'); S.meeting = null; S.phase = 'play'; setHudMode('play'); }
+  if (!m.sab) { S.sabInfo = null; world.setMarkers('sab', [], 0xff3b3b); }
   if (!S.alive) setSelfGhost(); world.camInit = false; toast('Reconnected!', 2000);
 });
 
 net.on('lobby', (m) => {
   S.hostId = m.hostId; S.settings = m.settings; S.lobbyRoster = m.players;
+  if (S.phase === 'ended') { const host = S.hostId === S.id; $('btnAgain').classList.toggle('hidden', !host); $('endWait').classList.toggle('hidden', host); }
   if (S.phase !== 'lobby') return;
   const ids = new Set(m.players.map((p) => p.id));
   for (const p of m.players) ensurePlayer(p.id, p);
@@ -131,14 +150,14 @@ net.on('left', (m) => { const p = S.players.get(m.id); if (p && S.phase !== 'lob
 net.on('disc', (m) => { const p = S.players.get(m.id); if (p) toast(`${p.name} lost connection…`); });
 net.on('tp', (m) => { S.me.x = m.x; S.me.z = m.z; world.camInit = false; });
 net.on('tolobby', () => {
-  S.phase = 'lobby'; S.alive = true; S.inVent = false; S.sab = null; S.sabInfo = null; S.role = 'crew'; S.imps = [];
+  S.phase = 'lobby'; S.alive = true; S.inVent = false; S.sab = null; S.sabInfo = null; S.role = 'crew'; S.sub = null; S.imps = [];
   for (const p of S.players.values()) { p.al = true; p.left = false; if (p.mesh) world.setGhost(p.mesh, false); refreshTag(p); }
   clearBodies(); world.setMarkers('task', [], 0); world.setMarkers('sab', [], 0); world.setMarkers('info', [], 0); applyDoors([]); sfx.stopSiren(); closeCams(); closeAdmin();
   $('end').classList.add('hidden'); $('lobby').classList.remove('hidden'); setHudMode('lobby'); $('redFlash').classList.remove('on'); $('sabBanner').classList.add('hidden');
 });
 
 net.on('start', (m) => {
-  S.phase = 'play'; S.role = m.role; S.imps = m.impostors; S.tasks = m.tasks.map((t) => ({ ...t, info: map.tasks.find((x) => x.id === t.id) }));
+  S.phase = 'play'; S.role = m.role; S.sub = m.sub || null; S.uses = m.uses || 0; S.acd = 0; S.vl = 0; S.imps = m.impostors; S.tasks = m.tasks.map((t) => ({ ...t, info: map.tasks.find((x) => x.id === t.id) }));
   S.alive = true; S.inVent = false; S.me.x = m.x; S.me.z = m.z; S.killCd = m.killCooldown * 1000; S.settings = m.settings; S.sab = null; S.hostId = m.hostId;
   S.doorReady = {}; applyDoors([]);
   for (const p of m.players) ensurePlayer(p.id, p);
@@ -168,7 +187,22 @@ net.on('sabend', () => {
 });
 net.on('doors', (m) => { applyDoors(m.closed || [], true); });
 net.on('camson', (m) => { document.body.classList.add('cams'); S.camsOn = true; S.camsList = m.cams; $('camsView').classList.remove('hidden'); document.querySelectorAll('.camcell b').forEach((b, i) => { b.textContent = m.cams[i] ? m.cams[i].name : ''; }); sfx.click(); });
-net.on('admin', (m) => drawAdmin(m));
+net.on('admin', (m) => {
+  if (m.remote && !S.adminOn) {   // scientist: portable admin scan
+    S.adminOn = true; $('adminView').classList.remove('hidden'); $('adminMsg').textContent = 'Scientist scan: where everyone is right now'; clearInterval(adminTimer);
+    setTimeout(() => { if (S.adminOn) closeAdmin(); }, 9000);
+  }
+  drawAdmin(m);
+});
+net.on('uses', (m) => { S.uses = m.uses; });
+net.on('toast', (m) => toast(m.msg, 2600));
+net.on('blocked', () => toast('Kill blocked — they had a shield!', 3000));
+net.on('saved', (m) => toast(m.by ? 'Your shield saved someone!' : 'A guardian angel shield saved your life!', 3500));
+net.on('shielded', () => toast('A guardian angel is protecting you for 12 seconds', 3500));
+net.on('clue', (m) => {
+  const nm = (c) => CONST.COLORS[c][0];
+  toast(`${nm(m.color)} died ${m.secs}s ago. ` + (m.near.length ? 'Nearby at the time: ' + [...new Set(m.near)].map(nm).join(', ') + '.' : 'Nobody was nearby.'), 9000);
+});
 net.on('snap', onSnap);
 
 net.on('meeting', (m) => startMeetingUi(m));
@@ -191,21 +225,21 @@ function onSnap(m) {
   const seen = new Set();
   for (const e of m.ps) {
     seen.add(e.id);
-    if (e.id === S.id) { const wasAlive = S.alive; S.alive = !!e.al; if (wasAlive && !S.alive) setSelfGhost(); S.inVent = !!e.v; continue; }
+    if (e.id === S.id) { world.setShield(S.players.get(S.id) && S.players.get(S.id).mesh, !!e.sh); const wasAlive = S.alive; S.alive = !!e.al; if (wasAlive && !S.alive) setSelfGhost(); S.inVent = !!e.v; continue; }
     const p = ensurePlayer(e.id);
-    p.tx = e.x; p.tz = e.z; p.try = e.ry; p.mv = !!e.mv; p.vent = !!e.v;
+    p.tx = e.x; p.tz = e.z; p.try = e.ry; p.mv = !!e.mv; p.vent = !!e.v; world.setShield(p.mesh, !!e.sh);
     if (p.al !== !!e.al || !p.seenOnce) { p.al = !!e.al; world.setGhost(p.mesh, !p.al); }
     if (!p.seenOnce) { p.mesh.position.set(e.x, 0, e.z); p.seenOnce = true; }
     p.vis = true;
   }
   for (const p of S.players.values()) if (p.id !== S.id && !seen.has(p.id)) { p.vis = false; p.seenOnce = false; }
-  S.progress = m.prog; S.vr = m.vr; S.killCd = m.kcd; S.sabCd = m.scd; S.em = m.em; S.sab = m.sab;
+  S.uses = m.u ?? S.uses; S.acd = m.acd || 0; S.vl = m.vl || 0; S.progress = m.prog; S.vr = m.vr; S.killCd = m.kcd; S.sabCd = m.scd; S.em = m.em; S.sab = m.sab;
   if (m.dc === 0 ? S.doorsClosed.size > 0 : (m.dc && (m.dc.length !== S.doorsClosed.size || m.dc.some((i) => !S.doorsClosed.has(i))))) applyDoors(m.dc || []);
   const ids = new Set(m.bodies.map((b) => b.id));
   for (const b of m.bodies) if (!S.bodies.has(b.id)) { const mesh = world.makeBody(CONST.COLORS[b.c][1]); mesh.position.set(b.x, 0, b.z); world.scene.add(mesh); S.bodies.set(b.id, { x: b.x, z: b.z, mesh }); }
-  for (const [id, b] of [...S.bodies]) if (!ids.has(id)) { world.scene.remove(b.mesh); S.bodies.delete(id); }
+  for (const [id, b] of [...S.bodies]) if (!ids.has(id)) { world.scene.remove(b.mesh); world.disposeTree(b.mesh); S.bodies.delete(id); }
 }
-function clearBodies() { for (const b of S.bodies.values()) world.scene.remove(b.mesh); S.bodies.clear(); }
+function clearBodies() { for (const b of S.bodies.values()) { world.scene.remove(b.mesh); world.disposeTree(b.mesh); } S.bodies.clear(); }
 
 // =====================================================================================
 // players
@@ -230,7 +264,7 @@ function refreshTag(p) {
   if (p.tag) { p.mesh.remove(p.tag); p.tag.material.map.dispose(); p.tag.material.dispose(); }
   p.tag = world.makeNameTag(p.name, imp ? '#ff5b5b' : '#ffffff'); p.mesh.add(p.tag);
 }
-function removePlayer(id) { const p = S.players.get(id); if (!p) return; if (p.mesh) world.scene.remove(p.mesh); if (p.petMesh) world.scene.remove(p.petMesh); S.players.delete(id); }
+function removePlayer(id) { const p = S.players.get(id); if (!p) return; if (p.mesh) { world.scene.remove(p.mesh); world.disposeTree(p.mesh); } if (p.petMesh) { world.scene.remove(p.petMesh); world.disposeTree(p.petMesh); } S.players.delete(id); }
 function setSelfGhost() { const me = S.players.get(S.id); if (me && me.mesh) world.setGhost(me.mesh, true); $('ghostTag').classList.remove('hidden'); }
 function updatePet(p, x, z, ry, t, show, dt) {
   const pm = p.petMesh; if (!pm) return; pm.visible = show && p.al;
@@ -275,7 +309,8 @@ function updateLocal(dt, now) {
     me.mesh.visible = !fpp; me.mesh.position.set(S.me.x, 0, S.me.z);
     let d = S.me.ry - me.mesh.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); me.mesh.rotation.y += d * Math.min(1, dt * 14);
     world.animateCrew(me.mesh, moving, now);
-    if (S.inVent && S.alive) me.mesh.traverse((o) => { if (o.isMesh && o.material && o.material.opacity !== undefined && !o.material.userData.keep) { o.material.transparent = true; o.material.opacity = 0.35; } });
+    if (S.inVent && S.alive) { me.ventFaded = true; me.mesh.traverse((o) => { if (o.isMesh && o.material && o.material.opacity !== undefined && !o.material.userData.keep) { o.material.transparent = true; o.material.opacity = 0.35; } }); }
+    else if (me.ventFaded && S.alive) { me.ventFaded = false; me.mesh.traverse((o) => { if (o.isMesh && o.material && !o.material.userData.keep) { o.material.transparent = false; o.material.opacity = 1; } }); }
     updatePet(me, S.me.x, S.me.z, me.mesh.rotation.y, now, !fpp, dt);
   }
 }
@@ -320,8 +355,14 @@ function setHudMode(mode) {
   const play = mode === 'play';
   $('progWrap').style.visibility = play ? 'visible' : 'hidden'; $('taskList').classList.toggle('hidden', !play); $('locTag').classList.toggle('hidden', !play);
   $('roleTag').classList.toggle('hidden', !play); $('hud').classList.remove('hidden');
-  if (play) { $('roleTag').textContent = S.role === 'imp' ? 'IMPOSTOR' : 'CREWMATE'; $('roleTag').className = S.role === 'imp' ? 'imp' : 'crew'; if (touch && !$('taskList').dataset.init) { $('taskList').classList.add('collapsed'); $('taskList').dataset.init = 1; } }
-  for (const id of ['aSabotage', 'aVent', 'aKill', 'aReport', 'aUse']) $(id).classList.toggle('hidden', !play || ((id === 'aSabotage' || id === 'aVent' || id === 'aKill') && S.role !== 'imp'));
+  if (play) { { const ri = ROLE_INFO[roleKey()]; $('roleTag').textContent = ri[0]; $('roleTag').style.color = ri[1]; $('roleTag').className = S.role === 'imp' ? 'imp' : 'crew'; } if (touch && !$('taskList').dataset.init) { $('taskList').classList.add('collapsed'); $('taskList').dataset.init = 1; } }
+  for (const id of ['aSabotage', 'aVent', 'aKill', 'aReport', 'aUse', 'aAbility']) {
+    let hide = !play;
+    if (id === 'aSabotage' || id === 'aKill') hide = hide || S.role !== 'imp';
+    if (id === 'aVent') hide = hide || !canVentNow();
+    if (id === 'aAbility') hide = hide || !(S.sub === 'scientist' || S.sub === 'guardian' || S.sub === 'detective');
+    $(id).classList.toggle('hidden', hide);
+  }
   $('ghostTag').classList.toggle('hidden', !(play && !S.alive)); $('joy').classList.toggle('hidden', !touch);
 }
 function renderTaskList() {
@@ -364,6 +405,22 @@ function updateHud() {
   $('aUse').classList.toggle('on', !!S.use); $('aUse').classList.toggle('off', !S.use);
   $('aUse').firstChild.textContent = S.use ? (USE_LABEL[S.use.kind] || 'USE') : 'USE';
   const body = findBody(); $('aReport').classList.toggle('off', !body);
+  if (S.sub) {
+    const a = $('aAbility');
+    const label = { scientist: 'SCAN', guardian: 'SHIELD', detective: 'EXAMINE' }[S.sub];
+    if (label) {
+      let off = false, extra = '';
+      if (S.sub === 'scientist') { off = !S.alive || S.uses <= 0 || S.inVent; extra = S.uses + ' left'; }
+      if (S.sub === 'guardian') { off = S.alive || S.uses <= 0; extra = S.alive ? 'when dead' : S.uses + ' left'; }
+      if (S.sub === 'detective') { off = !S.alive || !findBody() || S.acd > 0; extra = S.acd > 0 ? Math.ceil(S.acd / 1000) + 's' : 'Q'; }
+      a.classList.toggle('off', off); a.firstChild.textContent = label; a.querySelector('small').textContent = extra;
+    }
+    if (S.sub === 'engineer') {
+      const vent = S.inVent ? true : findVent(); $('aVent').classList.toggle('off', !vent || !S.alive || (!S.inVent && S.uses <= 0));
+      $('aVent').querySelector('small').textContent = S.inVent ? Math.ceil((S.vl || 0) / 1000) + 's' : S.uses + ' left';
+      if (!S.inVent) $('ventMenu').classList.add('hidden');
+    }
+  }
   if (S.role === 'imp') {
     const tgt = findKillTarget(); const ready = S.killCd <= 0;
     $('aKill').classList.toggle('off', !(tgt && ready && S.alive)); $('aKill').classList.toggle('cd', !ready);
@@ -383,13 +440,14 @@ function toast(t, ms = 2000) { const el = $('toast'); el.textContent = t; clearT
 function flashRed() { const el = $('redFlash'); el.classList.add('on'); setTimeout(() => { if (!S.sab || S.sab.kind === 'lights') el.classList.remove('on'); }, 900); }
 function reveal() {
   const el = document.createElement('div'); const imp = S.role === 'imp'; sfx.role();
+  const ri = ROLE_INFO[roleKey()];
   const partners = imp ? [...S.players.values()].filter((p) => S.imps.includes(p.id) && p.id !== S.id).map((p) => p.name) : [];
   const n = (S.settings && S.settings.impostors) || 1;
-  el.style.cssText = 'position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;align-items:center;justify-content:center;background:radial-gradient(#0a1230,#000);pointer-events:none;animation:fadeOut 4s forwards;text-align:center';
-  el.innerHTML = `<div style="font-size:clamp(30px,8vw,80px);font-weight:900;letter-spacing:6px;color:${imp ? '#ff4d4d' : '#7ad9ff'}">${imp ? 'IMPOSTOR' : 'CREWMATE'}</div>
-    <div style="margin-top:12px;font-size:20px;opacity:.85">${imp ? (partners.length ? 'Your partner: ' + esc(partners.join(', ')) : 'You work alone') : `There ${n > 1 ? 'are impostors' : 'is an impostor'} among us`}</div>`;
-  if (!document.getElementById('fadeStyle')) { const st = document.createElement('style'); st.id = 'fadeStyle'; st.textContent = '@keyframes fadeOut{0%,70%{opacity:1}100%{opacity:0}}'; document.head.appendChild(st); }
-  document.body.appendChild(el); setTimeout(() => el.remove(), 4000);
+  const sub = imp ? (partners.length ? 'Your partner: ' + partners.join(', ') : 'You work alone') : (S.sub ? ri[2] : `There ${n > 1 ? 'are impostors' : 'is an impostor'} among us`);
+  el.style.cssText = 'position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;align-items:center;justify-content:center;background:radial-gradient(#0a1230,#000);pointer-events:none;animation:fadeOut 5s forwards;text-align:center;padding:0 24px';
+  el.innerHTML = `<div style="font-size:clamp(28px,8vw,80px);font-weight:900;letter-spacing:6px;color:${ri[1]}">${ri[0]}</div><div style="margin-top:12px;font-size:20px;opacity:.9;max-width:640px">${esc(sub)}</div>` + (S.sub ? '<div style="margin-top:10px;font-size:14px;opacity:.6">You are still a crewmate: finish your tasks too</div>' : '');
+  if (!document.getElementById('fadeStyle')) { const st = document.createElement('style'); st.id = 'fadeStyle'; st.textContent = '@keyframes fadeOut{0%,75%{opacity:1}100%{opacity:0}}'; document.head.appendChild(st); }
+  document.body.appendChild(el); setTimeout(() => el.remove(), 5000);
 }
 
 // =====================================================================================
@@ -421,7 +479,7 @@ function drawMap(ctx, w, h, big) {
   for (const t of S.tasks) if (!t.done) dot(t.info.pos, '#ffd400', 3.5 * k);
   dot(map.consoles.cams, '#44ddff', 3 * k, 'sq'); dot(map.consoles.admin, '#44ddff', 3 * k, 'sq');
   if (S.sabInfo) for (const p of Object.values(S.sabInfo.stations)) dot(p, '#ff3b3b', 4 * k, 'sq');
-  if (S.role === 'imp') for (const v of map.vents) dot(v.pos, '#ff8a65', 2.2 * k, 'sq');
+  if (canVentNow()) for (const v of map.vents) dot(v.pos, '#ff8a65', 2.2 * k, 'sq');
   for (const d of map.doors) if (S.doorsClosed.has(d.id)) dot([d.rect[0], d.rect[1]], '#ff1744', 3 * k, 'sq');
   for (const b of S.bodies.values()) dot([b.x, b.z], '#ff2d2d', 3 * k);
   for (const p of S.players.values()) if (p.id !== S.id && p.vis && !p.left && !p.vent && S.phase !== 'menu') dot([p.tx, p.tz], CONST.COLORS[p.color][1], 3 * k);
@@ -520,10 +578,14 @@ function doUse() {
     if (kind === 'o2') return openTask('Restore Oxygen', 'o2', u.pos, {}, () => net.send({ t: 'fix', k: 'o2', s: u.station }), 'sab', u.station);
   }
 }
+function doAbility() {
+  if (S.phase !== 'play' || S.taskOpen || !S.sub) return;
+  if (S.sub === 'scientist' || S.sub === 'guardian' || S.sub === 'detective') { sfx.click(); net.send({ t: 'ability' }); }
+}
 function doKill() { if (S.phase !== 'play' || S.killCd > 0) return; const t = findKillTarget(); if (t) { net.send({ t: 'kill', target: t.id }); world.burst(t.tx, t.tz, 0xd33a3a, 18); } }
 function doReport() { if (S.phase !== 'play') return; if (findBody()) net.send({ t: 'report' }); }
 function doVent() {
-  if (S.phase !== 'play' || S.role !== 'imp' || !S.alive) return;
+  if (S.phase !== 'play' || !canVentNow() || !S.alive) return;
   if (S.inVent) return net.send({ t: 'vent', id: null });
   const v = findVent(); if (v) net.send({ t: 'vent', id: v.id });
 }
@@ -630,10 +692,11 @@ function showResult(m) {
 // end
 // =====================================================================================
 function showEnd(m) {
+  if (m.hostId != null) S.hostId = m.hostId;
   S.phase = 'ended'; closeTask(); closeCams(); closeAdmin(); sfx.stopSiren(); $('redFlash').classList.remove('on'); $('meeting').classList.add('hidden'); $('hud').classList.add('hidden'); $('sabMenu').classList.add('hidden'); stopEject();
   const crewWon = m.winner === 'crew'; $('end').classList.remove('hidden');
   $('endTitle').textContent = crewWon ? 'CREWMATES WIN' : 'IMPOSTORS WIN'; $('endTitle').className = crewWon ? 'win-crew' : 'win-imp'; $('endReason').textContent = m.reason;
-  $('endRoles').innerHTML = m.roles.map((r) => `<div class="${r.role === 'imp' ? 'imp' : ''}"><span style="color:${CONST.COLORS[r.color][1]}">●</span> ${esc(r.name)} — ${r.role === 'imp' ? 'Impostor' : 'Crewmate'}${r.alive ? '' : ' ☠'}</div>`).join('');
+  $('endRoles').innerHTML = m.roles.map((r) => `<div class="${r.role === 'imp' ? 'imp' : ''}"><span style="color:${CONST.COLORS[r.color][1]}">●</span> ${esc(r.name)} — ${r.role === 'imp' ? 'Impostor' : r.sub ? ({ engineer: 'Engineer', scientist: 'Scientist', guardian: 'Guardian angel', detective: 'Detective' })[r.sub] : 'Crewmate'}${r.alive ? '' : ' ☠'}</div>`).join('');
   const host = S.hostId === S.id; $('btnAgain').classList.toggle('hidden', !host); $('endWait').classList.toggle('hidden', host);
   (crewWon === (S.role === 'crew')) ? sfx.win() : sfx.lose();
 }
@@ -647,7 +710,7 @@ function gainFor(id) {
   if (S.phase === 'meeting') return !p.al && S.alive ? 0 : 1;
   if (!p.al) return S.alive ? 0 : 1;
   if (!p.vis) return 0;
-  if (S.inVent && S.role === 'imp') return 0.5;
+  if (S.inVent && canVentNow()) return 0.5;
   const d = dist2(S.me.x, S.me.z, p.tx, p.tz); return Math.max(0, Math.min(1, 1 - (d - 3) / 11));
 }
 setInterval(() => {
@@ -686,7 +749,7 @@ function bindUi() {
   $('taskClose').onclick = closeTask; $('sabClose').onclick = () => $('sabMenu').classList.add('hidden');
   $('taskList').onclick = () => $('taskList').classList.toggle('collapsed');
   $('sabMenu').querySelectorAll('button[data-k]').forEach((b) => { b.onclick = () => { net.send({ t: 'sabotage', kind: b.dataset.k }); $('sabMenu').classList.add('hidden'); }; });
-  $('aUse').onclick = doUse; $('aKill').onclick = doKill; $('aReport').onclick = doReport; $('aVent').onclick = doVent; $('aSabotage').onclick = doSabotage;
+  $('aUse').onclick = doUse; $('aKill').onclick = doKill; $('aReport').onclick = doReport; $('aVent').onclick = doVent; $('aAbility').onclick = doAbility; $('aSabotage').onclick = doSabotage;
   $('btnSkip').onclick = () => { if (S.meeting && S.meeting.sub === 'vote' && S.alive && S.myVote === undefined) { S.myVote = S.sel == null ? 'skip' : S.sel; net.send({ t: 'vote', target: S.myVote }); renderMeeting(); } };
   $('chatForm').onsubmit = (e) => { e.preventDefault(); const v = $('chatInput').value.trim(); if (v) net.send({ t: 'chat', text: v }); $('chatInput').value = ''; };
 
@@ -696,7 +759,7 @@ function bindUi() {
     if (k === 'tab') { e.preventDefault(); if (S.phase === 'play') toggleMap(); return; }
     if (k === 'escape') { closeTask(); closeCams(); closeAdmin(); $('sabMenu').classList.add('hidden'); toggleMap(false); return; }
     if ('wasd'.includes(k) || k.startsWith('arrow')) { S.keys.add(k); e.preventDefault(); return; }
-    if (k === 'e' || k === ' ') { e.preventDefault(); doUse(); } else if (k === 'r') doReport(); else if (k === 'f') doKill(); else if (k === 'v') doVent();
+    if (k === 'e' || k === ' ') { e.preventDefault(); doUse(); } else if (k === 'r') doReport(); else if (k === 'f') doKill(); else if (k === 'v') doVent(); else if (k === 'q') doAbility();
     else if (k === 't') doSabotage(); else if (k === 'c') cycleView(); else if (k === 'm') { voice.setMuted(!voice.muted); updateMuteBtn(); }
     else if (k === '[') world.yaw -= 0.25; else if (k === ']') world.yaw += 0.25;
   });

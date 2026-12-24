@@ -83,8 +83,16 @@ export class World {
   }
 
   // ---------- markers (task / sabotage pillars) ----------
+  disposeTree(o) {
+    if (!o) return;
+    o.traverse((c) => {
+      if (c.geometry) c.geometry.dispose();
+      const mats = Array.isArray(c.material) ? c.material : c.material ? [c.material] : [];
+      for (const m of mats) { if (m.map) m.map.dispose(); m.dispose(); }
+    });
+  }
   setMarkers(key, list, color) {
-    for (const m of this.markers.get(key) || []) { this.scene.remove(m); }
+    for (const m of this.markers.get(key) || []) { this.scene.remove(m); this.disposeTree(m); }
     const arr = [];
     for (const p of list) {
       const g = new THREE.Group(); g.position.set(p[0], 0, p[1]);
@@ -198,6 +206,13 @@ export class World {
     this.scene.fog.near += (near - this.scene.fog.near) * 0.12; this.scene.fog.far += (far - this.scene.fog.far) * 0.12;
   }
   // ---------- hats / pets ----------
+  setShield(g, on) {
+    if (!g) return; let s = g.userData.shield;
+    if (on && !s) {
+      s = new THREE.Mesh(new THREE.SphereGeometry(0.95, 20, 14), new THREE.MeshBasicMaterial({ color: 0x66ccff, transparent: true, opacity: 0.28, depthWrite: false }));
+      s.material.userData.keep = true; s.position.y = 0.7; g.add(s); g.userData.shield = s;
+    } else if (!on && s) { g.remove(s); s.geometry.dispose(); s.material.dispose(); g.userData.shield = null; }
+  }
   setHat(g, id) {
     if (g.userData.hat) { g.remove(g.userData.hat); g.userData.hat = null; }
     g.userData.hatId = id; const p = g.userData.parts; p.ant.visible = p.tip.visible = id === 0;

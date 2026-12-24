@@ -148,7 +148,7 @@ ps = mk(5); room.start(ps[0]);
   room.onVent(im, v2.id); assert.equal(im.ventId, v2.id);
   const far = map.vents.find((x) => x.group !== v.group); room.onVent(im, far.id); assert.equal(im.ventId, v2.id, 'cannot jump to other vent network');
   room.onVent(im, null); assert(!im.inVent);
-  const crewVent = ps.find((p) => p.role === 'crew'); crewVent.x = v.pos[0]; crewVent.z = v.pos[1]; room.onVent(crewVent, v.id); assert(!crewVent.inVent, 'crew cannot vent');
+  const crewVent = ps.find((p) => p.role === 'crew' && !p.sub); crewVent.x = v.pos[0]; crewVent.z = v.pos[1]; room.onVent(crewVent, v.id); assert(!crewVent.inVent, 'crew cannot vent');
   console.log('ok  vents (network, hidden, crew blocked)');
 }
 
@@ -231,5 +231,59 @@ ps = mk(5); room.start(ps[0]);
   room.kick(b, a.id); assert.equal(room.players.size, 2, 'non-host cannot kick');
   room.kick(a, b.id); assert.equal(room.players.size, 1); assert(room.addPlayer(fakeWs(), 'B2', '2.2.2.2').error, 'kicked ip is banned');
   console.log('ok  creation settings, cosmetics, kick+ban');
+}
+
+// ---- bug-fix regressions + special crewmate roles ----
+{
+  // 2 players cannot start; 3 can
+  ps = mk(2); room.start(ps[0]); assert.equal(room.phase, 'lobby', 'needs 3 players');
+  // settings are rounded and whitelisted
+  room = new Room('S2', nav, map, () => {}); room.applySettings({ emergencies: 0.5, maxPlayers: 3.6, toString: 5, __proto__: { x: 1 } });
+  assert(Number.isInteger(room.settings.emergencies) && Number.isInteger(room.settings.maxPlayers)); assert(!Object.hasOwn(room.settings, 'toString'));
+  // speed budget: burst of pos messages cannot outrun the limit
+  ps = mk(4); room.start(ps[0]); const sp = ps[0]; const sx = sp.x, sz = sp.z;
+  for (let i = 0; i < 200; i++) room.onPos(sp, { x: sx + 0.5 * (i + 1), z: sz, ry: 0, mv: 1 });
+  assert(Math.hypot(sp.x - sx, sp.z - sz) < 2.5, 'burst movement is limited');
+  // fix with a bogus station key is refused
+  ps = mk(4); room.start(ps[0]); { const im = ps.find((p) => p.role === 'imp'), cr = ps.find((p) => p.role === 'crew'); adv(21000); room.onSabotage(im, 'lights'); cr.x = 0; cr.z = 0; const k = room.sab.kind; room.onFix(cr, 'lights', 'toString'); assert(room.sab && room.sab.kind === k, 'bogus station key cannot fix'); }
+  // phantom (disconnected) players do not come back next game; host is reassigned
+  ps = mk(4); room.start(ps[0]);
+  { const h = room.players.get(room.hostId); const other = ps.find((p) => p !== h); room.removePlayer(h); assert.notEqual(room.hostId, h.id, 'host moves to a connected player'); room.endGame('crew', 'test'); adv(DISC_MS());
+    room.playAgain(room.players.get(room.hostId)); assert(![...room.players.values()].some((p) => !p.ws), 'no phantom players after play again'); }
+  // dead player leaving can finish the game
+  ps = mk(5); room.start(ps[0]);
+  { const crew = ps.filter((p) => p.role === 'crew'); const ghost = crew[0]; ghost.alive = false; for (const q of crew.slice(1)) q.tasks.forEach((t) => (t.done = true)); room.checkWin(); if (room.phase === 'play') { room.forceLeave(ghost); assert.equal(room.phase, 'ended', 'win is re-checked when a ghost leaves'); } }
+  console.log('ok  bug-fix regressions (min players, rounding, speed budget, fix key, phantoms, host, ghost leaving)');
+}
+function DISC_MS() { return 95000; }
+
+{
+  room = new Room('ROLE', nav, map, () => {}); room.applySettings({ impostors: 1, engineers: 1, scientists: 1, guardians: 1, detectives: 1 });
+  ps = []; for (let i = 0; i < 9; i++) ps.push(room.addPlayer(fakeWs(), 'R' + i).p);
+  room.start(ps[0]);
+  const subs = ps.map((p) => p.sub).filter(Boolean); assert.equal(new Set(subs).size, subs.length, 'unique roles'); assert.equal(subs.length, 4, 'all four roles assigned');
+  assert(ps.filter((p) => p.role === 'imp').every((p) => !p.sub), 'impostors have no crew role');
+  assert(ps.every((p) => !p.sub || last(p, 'start').sub === p.sub), 'role sent to its owner');
+  const eng = ps.find((p) => p.sub === 'engineer'), sci = ps.find((p) => p.sub === 'scientist'), gua = ps.find((p) => p.sub === 'guardian'), det = ps.find((p) => p.sub === 'detective'), imp = ps.find((p) => p.role === 'imp');
+  // engineer: limited vent uses, forced out after the time limit, refills after a meeting
+  const v = map.vents[0]; eng.x = v.pos[0]; eng.z = v.pos[1];
+  room.onVent(eng, v.id); assert(eng.inVent && eng.uses === 1, 'engineer vents'); room.onVent(eng, null); assert(!eng.inVent);
+  room.onVent(eng, v.id); room.onVent(eng, null); eng.x = v.pos[0]; eng.z = v.pos[1]; room.onVent(eng, v.id); assert(!eng.inVent, 'no uses left');
+  eng.uses = 1; room.onVent(eng, v.id); assert(eng.inVent); adv(26000); assert(!eng.inVent, 'engineer is pushed out of the vent after a while');
+  const plain = ps.find((p) => p.role === 'crew' && !p.sub); plain.x = v.pos[0]; plain.z = v.pos[1]; room.onVent(plain, v.id); assert(!plain.inVent, 'plain crew cannot vent');
+  // scientist: remote admin scan with limited charges
+  sci.x = 0; sci.z = 0; room.onAbility(sci, null); const sm = last(sci, 'admin'); assert(sm && sm.rooms && sm.remote, 'scientist scan'); assert.equal(sci.uses, 1);
+  room.onAbility(sci, null); room.onAbility(sci, null); assert.equal(sci.uses, 0); assert(sci.ws.msgs.filter((m) => m.t === 'admin').length === 2, 'only 2 scans per round');
+  // detective: examine a body
+  const victim = ps.find((p) => p.role === 'crew' && !p.sub); const by = imp; victim.x = det.x + 1; victim.z = det.z; by.x = victim.x + 0.5; by.z = victim.z; by.killReadyAt = 0;
+  room.onKill(by, victim.id); assert(!victim.alive, 'kill works'); det.x = victim.x; det.z = victim.z + 0.5;
+  room.onAbility(det, null); const cl = last(det, 'clue'); assert(cl && cl.color === victim.color && Array.isArray(cl.near), 'detective gets clue');
+  // guardian angel: dead guardian shields a living player; the impostor's kill is blocked
+  gua.alive = false; const target = ps.find((p) => p.role === 'crew' && p.alive && !p.sub); gua.x = target.x + 1; gua.z = target.z; room.onAbility(gua, null);
+  assert(target.shieldUntil > Date.now(), 'shield placed'); assert(has(target, 'shielded'));
+  room.snapshot(); assert(last(target, 'snap').ps.find((o) => o.id === target.id).sh === 1, 'shield visible to its owner'); assert(!last(imp, 'snap').ps.find((o) => o.id === target.id)?.sh, 'impostor cannot see the shield');
+  by.x = target.x + 0.5; by.z = target.z; by.killReadyAt = 0; room.onKill(by, target.id); assert(target.alive, 'shield blocks the kill'); assert(has(by, 'blocked')); assert(by.killReadyAt > Date.now(), 'killer gets a short cooldown');
+  by.killReadyAt = 0; room.onKill(by, target.id); assert(!target.alive, 'shield is single use');
+  console.log('ok  special crewmate roles (engineer, scientist, detective, guardian angel)');
 }
 console.log('\nALL RULE TESTS PASSED');

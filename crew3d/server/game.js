@@ -1,20 +1,26 @@
 // Authoritative game logic for Crew3D. One Room instance per lobby code.
 import { CONST } from '../shared/nav.js';
+import { randomBytes } from 'node:crypto';
 
-const MIN_PLAYERS = 2;
+const MIN_PLAYERS = 3;
 export const DEFAULT_SETTINGS = {
   maxPlayers: 12, impostors: 1, killCooldown: 25, speed: 1, tasks: 6,
   discuss: 15, vote: 45, emergencies: 1, confirmEjects: true, impostorVision: 1.5,
+  engineers: 1, scientists: 1, guardians: 1, detectives: 1,
 };
 const LIMITS = {
-  maxPlayers: [2, 12], impostors: [1, 3], killCooldown: [10, 60], speed: [0.75, 1.5], tasks: [2, 12],
+  maxPlayers: [3, 12], impostors: [1, 3], killCooldown: [10, 60], speed: [0.75, 1.5], tasks: [2, 12],
   discuss: [0, 60], vote: [15, 120], emergencies: [0, 3], impostorVision: [1, 2.5],
+  engineers: [0, 2], scientists: [0, 2], guardians: [0, 2], detectives: [0, 2],
 };
+const INT_KEYS = new Set(['maxPlayers', 'impostors', 'killCooldown', 'tasks', 'discuss', 'vote', 'emergencies', 'engineers', 'scientists', 'guardians', 'detectives']);
+const ENG_VENTS = 2, ENG_VENT_TIME = 25000, SCI_SCANS = 2, GUARD_SHIELDS = 1, SHIELD_TIME = 12000, DET_CD = 8000, NEAR_R = 10;
+const SUBS = ['engineer', 'scientist', 'guardian', 'detective'];
 const SAB_COOLDOWN = 30000;
 const SAB_CRIT_TIME = 45000;
 const RESULT_TIME = 8000;
 const DOOR_TIME = 10000, DOOR_CD = 25000, DISC_GRACE = 90000;
-const token = () => Array.from({ length: 16 }, () => ((Math.random() * 16) | 0).toString(16)).join('');
+const token = () => randomBytes(12).toString('hex');
 const dist = (ax, az, bx, bz) => Math.hypot(ax - bx, az - bz);
 // A spot in the open near a vent (so players never pop out flush against / inside a wall)
 function clearanceOf(nav, x, z, cap = 1.8) {
@@ -62,7 +68,7 @@ export class Room {
   // ---------- lobby ----------
   addPlayer(ws, name, ip) {
     if (ip && this.banned.has(ip)) return { error: 'You were removed from this room by the host.' };
-    if (this.players.size >= this.settings.maxPlayers) return { error: `Room is full (${this.settings.maxPlayers} players max).` };
+    if (this.list.filter((q) => !q.left).length >= this.settings.maxPlayers) return { error: `Room is full (${this.settings.maxPlayers} players max).` };
     if (this.phase !== 'lobby') return { error: 'That game has already started.' };
     const used = new Set(this.list.map((p) => p.color));
     let color = 0; while (used.has(color) && color < CONST.COLORS.length - 1) color++;
@@ -73,6 +79,7 @@ export class Room {
       alive: true, role: 'crew', tasks: [], lastPos: Date.now(), inVent: false, ventId: null,
       killReadyAt: 0, emergencies: 0, vote: undefined, left: false, hold: null, lastChat: 0, joined: Date.now(),
       token: token(), ip, hat: 0, pet: 0, cams: false, discAt: 0,
+      sub: null, uses: 0, abilityAt: 0, shieldUntil: 0, ventUntil: 0, budget: 1,
     };
     this.players.set(id, p);
     if (this.hostId == null) this.hostId = id;
@@ -94,7 +101,7 @@ export class Room {
   setKey(key, value) {
     if (key === 'confirmEjects') this.settings.confirmEjects = !!value;
     else if (key === 'public') this.public = !!value;
-    else if (LIMITS[key]) { const v = Number(value); if (Number.isFinite(v)) this.settings[key] = clamp(v, LIMITS[key][0], LIMITS[key][1]); }
+    else if (Object.hasOwn(LIMITS, key)) { let v = Number(value); if (Number.isFinite(v)) { if (INT_KEYS.has(key)) v = Math.round(v); this.settings[key] = clamp(v, LIMITS[key][0], LIMITS[key][1]); } }
   }
   setCosmetic(p, hat, pet) {
     if (this.phase !== 'lobby') return;
@@ -113,8 +120,9 @@ export class Room {
     if (p.id !== this.hostId || this.phase !== 'lobby') return;
     if (key === 'confirmEjects') this.settings.confirmEjects = !!value;
     else if (key === 'public') this.public = !!value;
-    else if (LIMITS[key]) {
-      const v = Number(value); if (!Number.isFinite(v)) return;
+    else if (Object.hasOwn(LIMITS, key)) {
+      let v = Number(value); if (!Number.isFinite(v)) return;
+      if (INT_KEYS.has(key)) v = Math.round(v);
       this.settings[key] = clamp(v, LIMITS[key][0], LIMITS[key][1]);
     } else return;
     this.broadcast(this.lobbyMsg());
@@ -122,17 +130,28 @@ export class Room {
 
   start(p) {
     if (p.id !== this.hostId || this.phase !== 'lobby') return;
+    for (const q of [...this.players.values()]) if (q.left || !q.ws) this.players.delete(q.id);
     const ps = this.list;
     if (ps.length < MIN_PLAYERS) return this.send(p, { t: 'err', msg: `Need at least ${MIN_PLAYERS} players to start.` });
     const maxImp = Math.max(1, Math.floor((ps.length - 1) / 2));
     const nImp = clamp(this.settings.impostors | 0, 1, maxImp);
     const order = shuffle([...ps]);
-    order.forEach((q, i) => { q.role = i < nImp ? 'imp' : 'crew'; });
+    order.forEach((q, i) => { q.role = i < nImp ? 'imp' : 'crew'; q.sub = null; });
+    // special crewmate roles: never more than half of the crew
+    const crewOrder = order.filter((q) => q.role === 'crew');
+    const wants = [];
+    for (let i = 0; i < this.settings.engineers; i++) wants.push('engineer');
+    for (let i = 0; i < this.settings.scientists; i++) wants.push('scientist');
+    for (let i = 0; i < this.settings.guardians; i++) wants.push('guardian');
+    for (let i = 0; i < this.settings.detectives; i++) wants.push('detective');
+    const subs = shuffle(wants).slice(0, Math.floor(crewOrder.length / 2));
+    subs.forEach((s, i) => { crewOrder[i].sub = s; });
     const catalog = this.map.tasks;
     ps.forEach((q, i) => {
       const sp = this.spawnPos(i); q.x = sp[0]; q.z = sp[1]; q.alive = true; q.left = false; q.inVent = false; q.ventId = null;
       q.emergencies = this.settings.emergencies; q.vote = undefined; q.hold = null; q.lastPos = Date.now();
       q.killReadyAt = Date.now() + this.settings.killCooldown * 1000;
+      q.shieldUntil = 0; q.ventUntil = 0; q.abilityAt = 0; q.budget = 1; this.refill(q);
       const pick = shuffle([...catalog]).slice(0, Math.min(this.settings.tasks, catalog.length));
       q.tasks = pick.map((t) => ({ id: t.id, done: false }));
     });
@@ -143,7 +162,7 @@ export class Room {
     const imps = ps.filter((q) => q.role === 'imp').map((q) => q.id);
     for (const q of ps) {
       this.send(q, {
-        t: 'start', role: q.role, impostors: q.role === 'imp' ? imps : [], nImp,
+        t: 'start', role: q.role, sub: q.sub, uses: q.uses, impostors: q.role === 'imp' ? imps : [], nImp,
         tasks: q.tasks, killCooldown: this.settings.killCooldown, players: ps.map((o) => this.pub(o)),
         x: q.x, z: q.z, settings: this.settings, hostId: this.hostId,
       });
@@ -154,8 +173,9 @@ export class Room {
     if (p.id !== this.hostId || this.phase !== 'ended') return;
     this.phase = 'lobby'; this.bodies = []; this.sab = null; this.meeting = null;
     // drop players that left
-    for (const q of [...this.players.values()]) if (q.left) this.players.delete(q.id);
-    this.list.forEach((q, i) => { q.alive = true; q.role = 'crew'; q.tasks = []; q.inVent = false; const sp = this.spawnPos(i); q.x = sp[0]; q.z = sp[1]; q.lastPos = Date.now(); this.send(q, { t: 'tp', x: q.x, z: q.z }); });
+    for (const q of [...this.players.values()]) if (q.left || !q.ws) this.players.delete(q.id);
+    this.ensureHost();
+    this.list.forEach((q, i) => { q.alive = true; q.role = 'crew'; q.sub = null; q.shieldUntil = 0; q.budget = 1; q.tasks = []; q.inVent = false; const sp = this.spawnPos(i); q.x = sp[0]; q.z = sp[1]; q.lastPos = Date.now(); this.send(q, { t: 'tp', x: q.x, z: q.z }); });
     this.broadcast({ t: 'tolobby' });
     this.broadcast(this.lobbyMsg());
   }
@@ -166,30 +186,44 @@ export class Room {
     if (lobbyLike) this.players.delete(p.id);
     else { p.discAt = Date.now(); p.mv = false; p.cams = false; }
     const connected = this.list.filter((q) => !q.left && q.ws);
-    if (this.hostId === p.id && connected.length) this.hostId = connected[0].id;
+    this.ensureHost();
     if (!connected.length) { if (lobbyLike) { this.players.clear(); this.onEmpty && this.onEmpty(this); } return; }
     if (lobbyLike) { this.broadcast({ t: 'left', id: p.id }); this.broadcast(this.lobbyMsg()); return; }
     this.broadcast({ t: 'disc', id: p.id });
     if (this.phase === 'meeting' && this.meeting && this.meeting.sub === 'vote') this.checkAllVoted();
   }
+  ensureHost() {
+    const h = this.players.get(this.hostId);
+    if (h && !h.left && h.ws) return;
+    const c = this.list.find((q) => !q.left && q.ws);
+    if (c) { this.hostId = c.id; if (this.phase === 'lobby' || this.phase === 'ended') this.broadcast(this.lobbyMsg()); }
+  }
+  refill(p) {
+    p.uses = p.sub === 'engineer' ? ENG_VENTS : p.sub === 'scientist' ? SCI_SCANS : p.sub === 'guardian' ? GUARD_SHIELDS : 0;
+  }
   forceLeave(p) {      // gave up reconnecting
     if (p.left) return;
-    p.left = true; p.ws = null; const wasAlive = p.alive; p.alive = false; p.inVent = false;
+    if (this.phase === 'lobby' || this.phase === 'ended') { this.players.delete(p.id); this.broadcast({ t: 'left', id: p.id }); this.ensureHost(); return; }
+    p.left = true; p.ws = null; p.alive = false; p.inVent = false;
     this.bodies = this.bodies.filter((b) => b.id !== p.id);
     this.broadcast({ t: 'left', id: p.id });
+    this.ensureHost();
     if (this.phase === 'meeting' && this.meeting && this.meeting.sub === 'vote') this.checkAllVoted();
-    if (wasAlive) this.checkWin();
+    this.checkWin();
   }
   rejoin(p, ws) {
-    p.ws = ws; p.discAt = 0; p.lastPos = Date.now(); this.emptySince = 0;
+    p.ws = ws; p.discAt = 0; p.lastPos = Date.now(); this.emptySince = 0; p.budget = 1;
+    if (p.inVent) { p.inVent = false; const v = this.ventById.get(p.ventId); p.ventId = null; if (v) { const nx = v.stand && this.nav.walkable(v.stand[0], v.stand[1]) ? v.stand : v.pos; p.x = nx[0]; p.z = nx[1]; } }
+    this.ensureHost();
     const m = this.meeting;
     this.send(p, {
-      t: 'rejoined', id: p.id, code: this.code, phase: this.phase, hostId: this.hostId, settings: this.settings, role: p.role,
+      t: 'rejoined', id: p.id, code: this.code, phase: this.phase, hostId: this.hostId, settings: this.settings, role: p.role, sub: p.sub, uses: p.uses,
       impostors: p.role === 'imp' ? this.list.filter((q) => q.role === 'imp').map((q) => q.id) : [], tasks: p.tasks,
       players: this.list.filter((q) => !q.left).map((q) => ({ ...this.pub(q), alive: q.alive })), x: p.x, z: p.z, alive: p.alive,
       doors: [...this.doorUntil.keys()], sab: this.sab ? { kind: this.sab.kind, stations: this.stationsFor(this.sab.kind) } : null,
       meeting: m ? { caller: m.caller, bodyId: m.bodyId, sub: m.sub, discussEnd: m.discussEnd, voteEnd: m.voteEnd, resultEnd: m.resultEnd, voted: this.list.filter((q) => q.vote !== undefined).map((q) => q.id), now: Date.now() } : null,
     });
+    if (this.phase === 'ended' && this.lastEnd) this.send(p, { ...this.lastEnd, hostId: this.hostId });
     this.broadcast({ t: 'peerback', id: p.id }, (q) => q.id !== p.id);
   }
 
@@ -202,11 +236,13 @@ export class Room {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return;
     const now = Date.now();
     const dt = Math.min(0.6, (now - p.lastPos) / 1000); p.lastPos = now;
-    const maxd = this.speed() * dt * 1.6 + 0.5;
+    // movement budget refills with time, so a burst of messages cannot beat the speed limit
+    p.budget = Math.min(1.2, (p.budget ?? 1) + this.speed() * dt * 1.5);
     const d = dist(x, z, p.x, p.z);
     const ghost = !p.alive;
-    const ok = d <= maxd && (ghost ? this.nav.inBounds(x, z) : this.nav.walkable(x, z));
+    const ok = d <= p.budget && (ghost ? this.nav.inBounds(x, z) : this.nav.walkable(x, z));
     if (!ok) { this.send(p, { t: 'tp', x: p.x, z: p.z }); return; }
+    p.budget -= d;
     p.x = x; p.z = z; p.ry = Number.isFinite(ry) ? ry : p.ry; p.mv = !!mv;
   }
 
@@ -241,7 +277,7 @@ export class Room {
       const ps = [];
       for (const o of this.players.values()) {
         if (!this.canSee(r, o)) continue;
-        ps.push({ id: o.id, x: +o.x.toFixed(2), z: +o.z.toFixed(2), ry: +o.ry.toFixed(2), mv: o.mv ? 1 : 0, al: o.alive ? 1 : 0, v: o.inVent ? 1 : 0 });
+        ps.push({ id: o.id, x: +o.x.toFixed(2), z: +o.z.toFixed(2), ry: +o.ry.toFixed(2), mv: o.mv ? 1 : 0, al: o.alive ? 1 : 0, v: o.inVent ? 1 : 0, ...(o.shieldUntil > now && (r.id === o.id || !r.alive) ? { sh: 1 } : {}) });
       }
       const rad = this.visionRadius(r);
       const bodies = this.bodies.filter((b) => !r.alive || (dist(r.x, r.z, b.x, b.z) <= rad && this.nav.losClear(r.x, r.z, b.x, b.z)) || (r.cams && this.camSees(b.x, b.z))).map((b) => ({ id: b.id, x: b.x, z: b.z, c: b.color }));
@@ -249,6 +285,7 @@ export class Room {
         t: 'snap', ps, bodies, prog, sab, vr: rad === Infinity ? 0 : rad,
         kcd: r.role === 'imp' ? Math.max(0, r.killReadyAt - now) : 0,
         scd: r.role === 'imp' ? Math.max(0, this.sabReadyAt - now) : 0,
+        u: r.uses, acd: r.sub === 'detective' ? Math.max(0, r.abilityAt - now) : 0, vl: r.inVent && r.role !== 'imp' ? Math.max(0, r.ventUntil - now) : 0,
         em: r.emergencies, dc: this.doorUntil.size ? [...this.doorUntil.keys()] : 0,
       });
     }
@@ -259,7 +296,7 @@ export class Room {
   doneTasks() { let n = 0; for (const p of this.players.values()) if (p.role === 'crew' && !p.left) n += p.tasks.filter((t) => t.done).length; return n; }
 
   onTask(p, id) {
-    if (this.phase !== 'play' || p.left) return;
+    if (this.phase !== 'play' || p.left || p.inVent) return;
     const t = p.tasks.find((q) => q.id === id); if (!t || t.done) return;
     const st = this.stationById.get(id); if (!st) return;
     if (dist(p.x, p.z, st.pos[0], st.pos[1]) > CONST.USE_RANGE + 1.2) return;
@@ -275,8 +312,16 @@ export class Room {
     const v = this.players.get(targetId);
     if (!v || !v.alive || v.role === 'imp' || v.left || v.inVent) return;
     if (dist(p.x, p.z, v.x, v.z) > CONST.KILL_RANGE) return;
+    const now = Date.now();
+    if (v.shieldUntil > now) {   // guardian angel shield absorbs the kill
+      v.shieldUntil = 0; p.killReadyAt = now + 5000;
+      this.send(p, { t: 'blocked' }); this.send(v, { t: 'saved' });
+      for (const g of this.players.values()) if (g.sub === 'guardian' && !g.alive && g.ws) this.send(g, { t: 'saved', by: v.id });
+      return;
+    }
     v.alive = false; v.mv = false;
-    this.bodies.push({ id: v.id, x: v.x, z: v.z, color: v.color });
+    const near = this.list.filter((q) => q.alive && !q.left && q.id !== v.id && dist(q.x, q.z, v.x, v.z) <= NEAR_R).map((q) => q.color);
+    this.bodies.push({ id: v.id, x: v.x, z: v.z, color: v.color, at: now, near });
     p.killReadyAt = Date.now() + this.settings.killCooldown * 1000;
     p.x = v.x; p.z = v.z; this.send(p, { t: 'tp', x: p.x, z: p.z });
     this.send(v, { t: 'dead', by: p.id });
@@ -286,21 +331,23 @@ export class Room {
 
   // ---------- vents ----------
   onVent(p, id) {
-    if (this.phase !== 'play' || p.role !== 'imp' || !p.alive) return;
+    if (this.phase !== 'play' || !p.alive) return;
+    if (p.role !== 'imp' && p.sub !== 'engineer') return;
     if (!p.inVent) {
       const v = this.ventById.get(id); if (!v) return;
       if (dist(p.x, p.z, v.pos[0], v.pos[1]) > CONST.USE_RANGE) return;
+      if (p.role !== 'imp') { if (p.uses <= 0) return this.send(p, { t: 'toast', msg: 'No vent uses left this round.' }); p.uses--; p.ventUntil = Date.now() + ENG_VENT_TIME; this.send(p, { t: 'uses', uses: p.uses }); }
       p.inVent = true; p.ventId = id; p.x = v.pos[0]; p.z = v.pos[1]; p.mv = false;
       this.send(p, { t: 'vent', on: true, id, x: p.x, z: p.z });
       this.broadcast({ t: 'ev', k: 'vent', x: p.x, z: p.z }, (q) => q.id !== p.id && dist(q.x, q.z, p.x, p.z) < 12);
     } else if (id == null) {
-      p.inVent = false; const v = this.ventById.get(p.ventId); p.ventId = null;
+      p.inVent = false; p.ventUntil = 0; const v = this.ventById.get(p.ventId); p.ventId = null; if (!v) return;
       if (v && v.stand) { const nx = this.nav.walkable(v.stand[0], v.stand[1]) ? v.stand : v.pos; p.x = nx[0]; p.z = nx[1]; }
       this.send(p, { t: 'vent', on: false, x: p.x, z: p.z });
       this.broadcast({ t: 'ev', k: 'vent', x: v.pos[0], z: v.pos[1] }, (q) => q.id !== p.id && dist(q.x, q.z, v.pos[0], v.pos[1]) < 12);
     } else {
       const cur = this.ventById.get(p.ventId), nv = this.ventById.get(id);
-      if (!nv || nv.group !== cur.group || nv.id === cur.id) return;
+      if (!cur || !nv || nv.group !== cur.group || nv.id === cur.id) return;
       p.ventId = id; p.x = nv.pos[0]; p.z = nv.pos[1];
       this.send(p, { t: 'vent', on: true, id, x: p.x, z: p.z });
     }
@@ -333,16 +380,18 @@ export class Room {
   }
   onFix(p, k, s) {
     if (this.phase !== 'play' || !p.alive || !this.sab || this.sab.kind !== k) return;
-    const st = this.stationsFor(k)[s || 'A']; if (!st) return;
+    s = s === 'B' ? 'B' : 'A';
+    const st = this.stationsFor(k)[s]; if (!st) return;
     if (dist(p.x, p.z, st[0], st[1]) > CONST.USE_RANGE + 1.2) return;
     if (k === 'lights') return this.endSab(p.id);
     if (k === 'o2') { this.sab.ok[s] = true; if (this.sab.ok.A && this.sab.ok.B) this.endSab(p.id); }
   }
   onHold(p, k, s, on) {
     if (this.phase !== 'play' || !p.alive || !this.sab || this.sab.kind !== 'reactor' || k !== 'reactor') return;
+    s = s === 'B' ? 'B' : 'A';
     const st = this.stationsFor('reactor')[s]; if (!st) return;
     if (on && dist(p.x, p.z, st[0], st[1]) <= CONST.USE_RANGE + 1.2) this.sab.holds[s] = { by: p.id, until: Date.now() + 1200 };
-    else if (!on) delete this.sab.holds[s];
+    else if (!on && this.sab.holds[s] && this.sab.holds[s].by === p.id) delete this.sab.holds[s];
   }
 
   // ---------- doors ----------
@@ -374,13 +423,44 @@ export class Room {
     if (this.phase !== 'play' || !p.alive) return;
     const c = this.map.consoles.admin; if (dist(p.x, p.z, c[0], c[1]) > CONST.USE_RANGE + 1.5) return;
     if (this.sab && this.sab.kind !== 'lights') return this.send(p, { t: 'admin', off: true });
+    this.send(p, { t: 'admin', rooms: this.adminRooms() });
+  }
+  adminRooms() {
     const rooms = {}; for (const k of Object.keys(this.map.rooms)) rooms[k] = [];
     for (const q of this.players.values()) {
       if (!q.alive || q.left || q.inVent) continue;
       let best = null, bd = 1e9; for (const [k, pos] of Object.entries(this.map.rooms)) { const d = dist(q.x, q.z, pos[0], pos[1]); if (d < bd) { bd = d; best = k; } }
       if (best && bd <= this.map.roomSpread) rooms[best].push(q.color);
     }
-    this.send(p, { t: 'admin', rooms });
+    return rooms;
+  }
+
+  // ---------- crewmate special roles ----------
+  onAbility(p, targetId) {
+    if (this.phase !== 'play' || p.left || !p.sub) return;
+    const now = Date.now();
+    if (p.sub === 'scientist') {
+      if (!p.alive || p.inVent) return;
+      if (this.sab && this.sab.kind !== 'lights') return this.send(p, { t: 'toast', msg: 'Comms are down during this sabotage.' });
+      if (p.uses <= 0) return this.send(p, { t: 'toast', msg: 'No scans left this round.' });
+      p.uses--; this.send(p, { t: 'uses', uses: p.uses }); this.send(p, { t: 'admin', rooms: this.adminRooms(), remote: true });
+    } else if (p.sub === 'guardian') {
+      if (p.alive) return;
+      if (p.uses <= 0) return this.send(p, { t: 'toast', msg: 'Shield already used this round.' });
+      let best = null, bd = 4.5;
+      for (const q of this.players.values()) { if (!q.alive || q.left || q.inVent || q.id === p.id) continue; const d = dist(p.x, p.z, q.x, q.z); if (d < bd) { bd = d; best = q; } }
+      if (!best) return this.send(p, { t: 'toast', msg: 'Get close to a living player to shield them.' });
+      p.uses--; best.shieldUntil = now + SHIELD_TIME;
+      this.send(p, { t: 'uses', uses: p.uses }); this.send(p, { t: 'toast', msg: 'Shield placed on ' + best.name + '.' });
+      this.send(best, { t: 'shielded', ms: SHIELD_TIME });
+    } else if (p.sub === 'detective') {
+      if (!p.alive || p.inVent) return;
+      if (now < p.abilityAt) return;
+      const body = this.bodies.find((b) => dist(p.x, p.z, b.x, b.z) <= CONST.REPORT_RANGE + 1);
+      if (!body) return this.send(p, { t: 'toast', msg: 'Stand next to a body to examine it.' });
+      p.abilityAt = now + DET_CD;
+      this.send(p, { t: 'clue', color: body.color, secs: Math.round((now - body.at) / 1000), near: body.near || [] });
+    }
   }
 
   // ---------- meetings ----------
@@ -461,7 +541,7 @@ export class Room {
     this.bodies = [];
     const alive = this.aliveList();
     alive.forEach((p, i) => { const sp = this.spawnPos(i); p.x = sp[0]; p.z = sp[1]; p.lastPos = now; p.mv = false; this.send(p, { t: 'tp', x: p.x, z: p.z }); });
-    for (const p of this.players.values()) if (p.role === 'imp') p.killReadyAt = now + this.settings.killCooldown * 1000;
+    for (const p of this.players.values()) { if (p.role === 'imp') p.killReadyAt = now + this.settings.killCooldown * 1000; p.shieldUntil = 0; p.ventUntil = 0; p.budget = 1; this.refill(p); if (p.ws) this.send(p, { t: 'uses', uses: p.uses }); }
     if (this.sab && this.sab.pausedLeft != null) { this.sab.until = now + this.sab.pausedLeft; delete this.sab.pausedLeft; }
     this.sabReadyAt = Math.max(this.sabReadyAt, now + 15000);
     this.broadcast({ t: 'resume' });
@@ -480,7 +560,9 @@ export class Room {
   }
   endGame(winner, reason) {
     this.phase = 'ended'; this.meeting = null; this.sab = null; this.openAllDoors(false);
-    this.broadcast({ t: 'end', winner, reason, roles: this.list.map((p) => ({ id: p.id, name: p.name, color: p.color, role: p.role, alive: p.alive })) });
+    this.ensureHost();
+    this.lastEnd = { t: 'end', winner, reason, hostId: this.hostId, roles: this.list.map((p) => ({ id: p.id, name: p.name, color: p.color, role: p.role, sub: p.sub, alive: p.alive })) };
+    this.broadcast({ t: 'end', winner, reason, hostId: this.hostId, roles: this.list.map((p) => ({ id: p.id, name: p.name, color: p.color, role: p.role, sub: p.sub, alive: p.alive })) });
     return true;
   }
 
@@ -490,6 +572,7 @@ export class Room {
     for (const p of this.players.values()) if (p.discAt && !p.ws && !p.left && now - p.discAt > DISC_GRACE) this.forceLeave(p);
     if (!this.list.some((q) => q.ws && !q.left)) { if (!this.emptySince) this.emptySince = now; else if (now - this.emptySince > 120000) { this.players.clear(); this.onEmpty && this.onEmpty(this); return; } } else this.emptySince = 0;
     if (this.doorUntil.size) { let ch = false; for (const [id, t] of this.doorUntil) if (now >= t) { this.nav.setDoor(this.doorsById.get(id).rect, false); this.doorUntil.delete(id); ch = true; } if (ch) this.broadcast({ t: 'doors', closed: [...this.doorUntil.keys()] }); }
+    if (this.phase === 'play') for (const p of this.players.values()) if (p.inVent && p.ventUntil && now >= p.ventUntil) this.onVent(p, null);
     if (this.phase === 'play' && this.sab) {
       if (this.sab.kind === 'reactor') {
         if (this.holdValid('A') && this.holdValid('B')) this.endSab(null);

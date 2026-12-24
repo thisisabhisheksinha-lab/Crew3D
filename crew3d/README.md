@@ -50,3 +50,9 @@ Not included yet: door-closing sabotage, cameras/admin table, reconnecting mid-g
 - **Map**: tap/click the minimap to open the full map with room names.
 
 Run the rules test with `node test/sim.mjs`.
+
+## v3: special crewmate roles and fixes
+- **Engineer** (vents, 2 times per round, 25 s max), **Scientist** (remote admin scan, 2 per round), **Detective** (examine a body: time of death and who was nearby), **Guardian angel** (a dead guardian shields a living player from one kill). Key `Q` / ABILITY button. The host sets how many of each (0 to 2) in the lobby; never more than half the crew get a special role.
+- Vent networks: players choose any vent in the network from a panel.
+- Minimum 3 players. Server hardening: movement budget, message rate limit, whitelisted setting keys, host transfer, phantom-player cleanup.
+- Testing aid: start the server with `CREW3D_TEST=1` to enable a debug message used by browser tests. Never set it in production.
