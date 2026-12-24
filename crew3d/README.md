@@ -56,3 +56,8 @@ Run the rules test with `node test/sim.mjs`.
 - Vent networks: players choose any vent in the network from a panel.
 - Minimum 3 players. Server hardening: movement budget, message rate limit, whitelisted setting keys, host transfer, phantom-player cleanup.
 - Testing aid: start the server with `CREW3D_TEST=1` to enable a debug message used by browser tests. Never set it in production.
+
+## v3.1: more roles
+- Crew: **Tracker** (follow a player on the map for 25 s, 2 per round), **Noisemaker** (everyone gets a distress signal if you are killed).
+- Impostor: **Shapeshifter** (copy a crewmate's look for 25 s), **Phantom** (invisible for 8 s, attacking breaks it), **Cleaner** (remove a body).
+- The host sets how many of each in the lobby. Impostor roles go only to impostors, crew roles only to crew (at most half the crew).

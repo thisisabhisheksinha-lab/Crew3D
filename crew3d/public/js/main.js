@@ -14,8 +14,10 @@ const SETTING_DEFS = [
   ['killCooldown', 'Kill cooldown (s)', 10, 60, 5], ['tasks', 'Tasks per player', 2, 12, 1], ['discuss', 'Discussion time (s)', 0, 60, 5],
   ['vote', 'Voting time (s)', 15, 120, 5], ['emergencies', 'Emergency meetings', 0, 3, 1], ['impostorVision', 'Impostor vision', 1, 2.5, 0.25],
   ['engineers', 'Engineers', 0, 2, 1], ['scientists', 'Scientists', 0, 2, 1], ['guardians', 'Guardian angels', 0, 2, 1], ['detectives', 'Detectives', 0, 2, 1],
+  ['trackers', 'Trackers', 0, 2, 1], ['noisemakers', 'Noisemakers', 0, 2, 1],
+  ['shapeshifters', 'Shapeshifters (impostor)', 0, 2, 1], ['phantoms', 'Phantoms (impostor)', 0, 2, 1], ['cleaners', 'Cleaners (impostor)', 0, 2, 1],
 ];
-const DEFAULTS = { maxPlayers: 12, impostors: 1, speed: 1, killCooldown: 25, tasks: 6, discuss: 15, vote: 45, emergencies: 1, impostorVision: 1.5, engineers: 1, scientists: 1, guardians: 1, detectives: 1, confirmEjects: true, public: false };
+const DEFAULTS = { maxPlayers: 12, impostors: 1, speed: 1, killCooldown: 25, tasks: 6, discuss: 15, vote: 45, emergencies: 1, impostorVision: 1.5, engineers: 1, scientists: 1, guardians: 1, detectives: 1, trackers: 1, noisemakers: 1, shapeshifters: 1, phantoms: 1, cleaners: 1, confirmEjects: true, public: false };
 const ROLE_INFO = {
   imp: ['IMPOSTOR', '#ff4d4d', 'Kill the crew without being caught.'],
   crew: ['CREWMATE', '#7ad9ff', 'Finish your tasks and find the impostors.'],
@@ -23,8 +25,16 @@ const ROLE_INFO = {
   scientist: ['SCIENTIST', '#7dffb0', 'Press SCAN (Q) to see where everyone is, from anywhere. 2 scans each round.'],
   guardian: ['GUARDIAN ANGEL', '#c8b6ff', 'If you die, stay close to a living player and press SHIELD (Q) to protect them from one kill.'],
   detective: ['DETECTIVE', '#ffe066', 'Stand next to a body and press EXAMINE (Q) to learn when they died and who was nearby.'],
+  tracker: ['TRACKER', '#6fe0ff', 'Press TRACK (Q) near someone you can see to follow their position on the map for 25 seconds. 2 times each round.'],
+  noisemaker: ['NOISEMAKER', '#ffd0f0', 'If you are killed, everyone gets a distress signal showing where it happened.'],
+  shapeshifter: ['SHAPESHIFTER', '#ff4d4d', 'Impostor. Press SHIFT (Q) near a crewmate to look exactly like them for 25 seconds.'],
+  phantom: ['PHANTOM', '#ff4d4d', 'Impostor. Press VANISH (Q) to turn invisible to the crew for 8 seconds. Attacking breaks it.'],
+  cleaner: ['CLEANER', '#ff4d4d', 'Impostor. Press CLEAN (Q) next to a body to remove it before anyone reports it.'],
 };
-const roleKey = () => (S.role === 'imp' ? 'imp' : S.sub || 'crew');
+const ABILITY_SUBS = ['scientist', 'guardian', 'detective', 'tracker', 'shapeshifter', 'phantom', 'cleaner'];
+const look = (p) => (p.as != null && S.players.get(p.as)) || p;
+function fadeMesh(mesh, on) { if (!mesh) return; mesh.traverse((o) => { if (o.isMesh && o.material && !o.material.userData.keep) { o.material.transparent = on; o.material.opacity = on ? 0.4 : 1; } }); }
+const roleKey = () => S.sub || (S.role === 'imp' ? 'imp' : 'crew');
 const canVentNow = () => S.role === 'imp' || S.sub === 'engineer';
 const VIEW_LABEL = { tpp: '👁 3rd person', fpp: '👁 1st person', top: '👁 Top view' };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -195,6 +205,7 @@ net.on('admin', (m) => {
   drawAdmin(m);
 });
 net.on('uses', (m) => { S.uses = m.uses; });
+net.on('alert', (m) => { (S.alerts ||= []).push({ x: m.x, z: m.z, until: Date.now() + m.ms }); toast('📢 Distress signal from ' + roomAt(m.x, m.z) + '!', 4000); sfx.kill(); });
 net.on('toast', (m) => toast(m.msg, 2600));
 net.on('blocked', () => toast('Kill blocked — they had a shield!', 3000));
 net.on('saved', (m) => toast(m.by ? 'Your shield saved someone!' : 'A guardian angel shield saved your life!', 3500));
@@ -225,15 +236,16 @@ function onSnap(m) {
   const seen = new Set();
   for (const e of m.ps) {
     seen.add(e.id);
-    if (e.id === S.id) { world.setShield(S.players.get(S.id) && S.players.get(S.id).mesh, !!e.sh); const wasAlive = S.alive; S.alive = !!e.al; if (wasAlive && !S.alive) setSelfGhost(); S.inVent = !!e.v; continue; }
-    const p = ensurePlayer(e.id);
+    if (e.id === S.id) { const mp = S.players.get(S.id); if (mp) { mp.as = e.as ?? null; ensurePlayer(S.id); if (S.cloaked !== !!e.cl) { S.cloaked = !!e.cl; if (!S.cloaked) { fadeMesh(mp.mesh, false); } } } world.setShield(S.players.get(S.id) && S.players.get(S.id).mesh, !!e.sh); const wasAlive = S.alive; S.alive = !!e.al; if (wasAlive && !S.alive) setSelfGhost(); S.inVent = !!e.v; continue; }
+    const p0 = S.players.get(e.id); if (p0) p0.as = e.as ?? null;
+    const p = ensurePlayer(e.id); if (!!p.cloaked !== !!e.cl) { p.cloaked = !!e.cl; fadeMesh(p.mesh, p.cloaked); }
     p.tx = e.x; p.tz = e.z; p.try = e.ry; p.mv = !!e.mv; p.vent = !!e.v; world.setShield(p.mesh, !!e.sh);
     if (p.al !== !!e.al || !p.seenOnce) { p.al = !!e.al; world.setGhost(p.mesh, !p.al); }
     if (!p.seenOnce) { p.mesh.position.set(e.x, 0, e.z); p.seenOnce = true; }
     p.vis = true;
   }
   for (const p of S.players.values()) if (p.id !== S.id && !seen.has(p.id)) { p.vis = false; p.seenOnce = false; }
-  S.uses = m.u ?? S.uses; S.acd = m.acd || 0; S.vl = m.vl || 0; S.progress = m.prog; S.vr = m.vr; S.killCd = m.kcd; S.sabCd = m.scd; S.em = m.em; S.sab = m.sab;
+  S.uses = m.u ?? S.uses; S.acd = m.acd || 0; S.ad = m.ad || 0; S.vl = m.vl || 0; S.track = m.tr || null; S.progress = m.prog; S.vr = m.vr; S.killCd = m.kcd; S.sabCd = m.scd; S.em = m.em; S.sab = m.sab;
   if (m.dc === 0 ? S.doorsClosed.size > 0 : (m.dc && (m.dc.length !== S.doorsClosed.size || m.dc.some((i) => !S.doorsClosed.has(i))))) applyDoors(m.dc || []);
   const ids = new Set(m.bodies.map((b) => b.id));
   for (const b of m.bodies) if (!S.bodies.has(b.id)) { const mesh = world.makeBody(CONST.COLORS[b.c][1]); mesh.position.set(b.x, 0, b.z); world.scene.add(mesh); S.bodies.set(b.id, { x: b.x, z: b.z, mesh }); }
@@ -252,17 +264,18 @@ function ensurePlayer(id, info) {
     p.mesh = world.makeCrew(CONST.COLORS[p.color][1]); world.scene.add(p.mesh); p.mesh.visible = false; p.builtColor = p.color;
     if (id === S.id) { p.mesh.position.set(S.me.x, 0, S.me.z); p.vis = true; }
   }
-  if (p.builtColor !== p.color) { world.setCrewColor(p.mesh, CONST.COLORS[p.color][1]); p.builtColor = p.color; if (p.petMesh) { world.scene.remove(p.petMesh); p.petMesh = null; p.builtPet = -1; } }
-  if (p.builtHat !== p.hat) { world.setHat(p.mesh, p.hat); p.builtHat = p.hat; }
+  const LK = look(p);
+  if (p.builtColor !== LK.color) { world.setCrewColor(p.mesh, CONST.COLORS[LK.color][1]); p.builtColor = LK.color; if (p.petMesh) { world.scene.remove(p.petMesh); p.petMesh = null; p.builtPet = -1; } }
+  if (p.builtHat !== LK.hat) { world.setHat(p.mesh, LK.hat); p.builtHat = LK.hat; }
   if (p.builtPet !== p.pet) { if (p.petMesh) world.scene.remove(p.petMesh); p.petMesh = world.makePet(p.pet, CONST.COLORS[p.color][1]); if (p.petMesh) { world.scene.add(p.petMesh); p.petMesh.position.set(p.mesh.position.x, 0.4, p.mesh.position.z); } p.builtPet = p.pet; }
   refreshTag(p); return p;
 }
 function refreshTag(p) {
   const imp = S.imps.includes(p.id) && S.role === 'imp';
-  const key = p.name + (imp ? '#imp' : '');
+  const L = look(p), key = L.name + (imp ? '#imp' : '');
   if (p.tagKey === key) return; p.tagKey = key;
   if (p.tag) { p.mesh.remove(p.tag); p.tag.material.map.dispose(); p.tag.material.dispose(); }
-  p.tag = world.makeNameTag(p.name, imp ? '#ff5b5b' : '#ffffff'); p.mesh.add(p.tag);
+  p.tag = world.makeNameTag(L.name, imp ? '#ff5b5b' : '#ffffff'); p.mesh.add(p.tag);
 }
 function removePlayer(id) { const p = S.players.get(id); if (!p) return; if (p.mesh) { world.scene.remove(p.mesh); world.disposeTree(p.mesh); } if (p.petMesh) { world.scene.remove(p.petMesh); world.disposeTree(p.petMesh); } S.players.delete(id); }
 function setSelfGhost() { const me = S.players.get(S.id); if (me && me.mesh) world.setGhost(me.mesh, true); $('ghostTag').classList.remove('hidden'); }
@@ -309,7 +322,8 @@ function updateLocal(dt, now) {
     me.mesh.visible = !fpp; me.mesh.position.set(S.me.x, 0, S.me.z);
     let d = S.me.ry - me.mesh.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); me.mesh.rotation.y += d * Math.min(1, dt * 14);
     world.animateCrew(me.mesh, moving, now);
-    if (S.inVent && S.alive) { me.ventFaded = true; me.mesh.traverse((o) => { if (o.isMesh && o.material && o.material.opacity !== undefined && !o.material.userData.keep) { o.material.transparent = true; o.material.opacity = 0.35; } }); }
+    if (S.cloaked && S.alive && !S.inVent) { me.ventFaded = true; fadeMesh(me.mesh, true); }
+    else if (S.inVent && S.alive) { me.ventFaded = true; me.mesh.traverse((o) => { if (o.isMesh && o.material && o.material.opacity !== undefined && !o.material.userData.keep) { o.material.transparent = true; o.material.opacity = 0.35; } }); }
     else if (me.ventFaded && S.alive) { me.ventFaded = false; me.mesh.traverse((o) => { if (o.isMesh && o.material && !o.material.userData.keep) { o.material.transparent = false; o.material.opacity = 1; } }); }
     updatePet(me, S.me.x, S.me.z, me.mesh.rotation.y, now, !fpp, dt);
   }
@@ -360,7 +374,7 @@ function setHudMode(mode) {
     let hide = !play;
     if (id === 'aSabotage' || id === 'aKill') hide = hide || S.role !== 'imp';
     if (id === 'aVent') hide = hide || !canVentNow();
-    if (id === 'aAbility') hide = hide || !(S.sub === 'scientist' || S.sub === 'guardian' || S.sub === 'detective');
+    if (id === 'aAbility') hide = hide || !ABILITY_SUBS.includes(S.sub);
     $(id).classList.toggle('hidden', hide);
   }
   $('ghostTag').classList.toggle('hidden', !(play && !S.alive)); $('joy').classList.toggle('hidden', !touch);
@@ -400,19 +414,22 @@ const USE_LABEL = { button: 'MEETING', ventexit: 'EXIT', cams: 'CAMERAS', admin:
 function updateHud() {
   $('progBar').style.width = (S.progress * 100).toFixed(1) + '%';
   if (S.phase !== 'play') { S.use = null; return; }
-  S.lastRoom = roomAt(S.me.x, S.me.z); $('locTag').textContent = '📍 ' + S.lastRoom;
+  S.lastRoom = roomAt(S.me.x, S.me.z); $('locTag').textContent = '📍 ' + S.lastRoom + (S.track ? (S.track.lost ? '  ·  🎯 signal lost (vent)' : '  ·  🎯 ' + CONST.COLORS[S.track.c][0] + ' in ' + roomAt(S.track.x, S.track.z) + ' (' + Math.ceil(S.track.left / 1000) + 's)') : '');
   S.use = findUsable();
   $('aUse').classList.toggle('on', !!S.use); $('aUse').classList.toggle('off', !S.use);
   $('aUse').firstChild.textContent = S.use ? (USE_LABEL[S.use.kind] || 'USE') : 'USE';
   const body = findBody(); $('aReport').classList.toggle('off', !body);
   if (S.sub) {
     const a = $('aAbility');
-    const label = { scientist: 'SCAN', guardian: 'SHIELD', detective: 'EXAMINE' }[S.sub];
+    const label = { scientist: 'SCAN', guardian: 'SHIELD', detective: 'EXAMINE', tracker: 'TRACK', shapeshifter: 'SHIFT', phantom: 'VANISH', cleaner: 'CLEAN' }[S.sub];
     if (label) {
       let off = false, extra = '';
       if (S.sub === 'scientist') { off = !S.alive || S.uses <= 0 || S.inVent; extra = S.uses + ' left'; }
       if (S.sub === 'guardian') { off = S.alive || S.uses <= 0; extra = S.alive ? 'when dead' : S.uses + ' left'; }
       if (S.sub === 'detective') { off = !S.alive || !findBody() || S.acd > 0; extra = S.acd > 0 ? Math.ceil(S.acd / 1000) + 's' : 'Q'; }
+      if (S.sub === 'tracker') { off = !S.alive || S.uses <= 0 || S.inVent; extra = S.uses + ' left'; }
+      if (S.sub === 'shapeshifter' || S.sub === 'phantom') { off = !S.alive || S.inVent || S.acd > 0; extra = S.ad > 0 ? 'ON ' + Math.ceil(S.ad / 1000) + 's' : S.acd > 0 ? Math.ceil(S.acd / 1000) + 's' : 'Q'; }
+      if (S.sub === 'cleaner') { off = !S.alive || S.inVent || S.acd > 0 || ![...S.bodies.values()].some((b) => dist2(S.me.x, S.me.z, b.x, b.z) <= CONST.REPORT_RANGE + 1.5); extra = S.acd > 0 ? Math.ceil(S.acd / 1000) + 's' : 'Q'; }
       a.classList.toggle('off', off); a.firstChild.textContent = label; a.querySelector('small').textContent = extra;
     }
     if (S.sub === 'engineer') {
@@ -443,7 +460,8 @@ function reveal() {
   const ri = ROLE_INFO[roleKey()];
   const partners = imp ? [...S.players.values()].filter((p) => S.imps.includes(p.id) && p.id !== S.id).map((p) => p.name) : [];
   const n = (S.settings && S.settings.impostors) || 1;
-  const sub = imp ? (partners.length ? 'Your partner: ' + partners.join(', ') : 'You work alone') : (S.sub ? ri[2] : `There ${n > 1 ? 'are impostors' : 'is an impostor'} among us`);
+  const base = imp ? (partners.length ? 'Your partner: ' + partners.join(', ') : 'You work alone') : (S.sub ? ri[2] : `There ${n > 1 ? 'are impostors' : 'is an impostor'} among us`);
+  const sub = imp && S.sub ? ri[2] + ' ' + base : base;
   el.style.cssText = 'position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;align-items:center;justify-content:center;background:radial-gradient(#0a1230,#000);pointer-events:none;animation:fadeOut 5s forwards;text-align:center;padding:0 24px';
   el.innerHTML = `<div style="font-size:clamp(28px,8vw,80px);font-weight:900;letter-spacing:6px;color:${ri[1]}">${ri[0]}</div><div style="margin-top:12px;font-size:20px;opacity:.9;max-width:640px">${esc(sub)}</div>` + (S.sub ? '<div style="margin-top:10px;font-size:14px;opacity:.6">You are still a crewmate: finish your tasks too</div>' : '');
   if (!document.getElementById('fadeStyle')) { const st = document.createElement('style'); st.id = 'fadeStyle'; st.textContent = '@keyframes fadeOut{0%,75%{opacity:1}100%{opacity:0}}'; document.head.appendChild(st); }
@@ -474,7 +492,7 @@ function roomLabels(ctx, w, h, size) {
 }
 function drawMap(ctx, w, h, big) {
   const P = (x, z) => mapP(w, h, x, z); ctx.clearRect(0, 0, w, h); ctx.drawImage(mapCanvas, 0, 0, w, h);
-  const dot = (pos, col, r, shape) => { const [px, py] = P(pos[0], pos[1]); ctx.fillStyle = col; ctx.beginPath(); if (shape === 'sq') ctx.rect(px - r, py - r, r * 2, r * 2); else ctx.arc(px, py, r, 0, 7); ctx.fill(); };
+  const dot = (pos, col, r, shape) => { const [px, py] = P(pos[0], pos[1]); ctx.fillStyle = col; ctx.beginPath(); if (shape === 'sq') ctx.rect(px - r, py - r, r * 2, r * 2); else ctx.arc(px, py, r, 0, 7); if (shape === 'ring') { ctx.strokeStyle = col; ctx.lineWidth = Math.max(1.5, r * 0.28); ctx.stroke(); } else ctx.fill(); };
   const k = big ? Math.max(1.6, w / 520) : 1;
   for (const t of S.tasks) if (!t.done) dot(t.info.pos, '#ffd400', 3.5 * k);
   dot(map.consoles.cams, '#44ddff', 3 * k, 'sq'); dot(map.consoles.admin, '#44ddff', 3 * k, 'sq');
@@ -482,7 +500,9 @@ function drawMap(ctx, w, h, big) {
   if (canVentNow()) for (const v of map.vents) dot(v.pos, '#ff8a65', 2.2 * k, 'sq');
   for (const d of map.doors) if (S.doorsClosed.has(d.id)) dot([d.rect[0], d.rect[1]], '#ff1744', 3 * k, 'sq');
   for (const b of S.bodies.values()) dot([b.x, b.z], '#ff2d2d', 3 * k);
-  for (const p of S.players.values()) if (p.id !== S.id && p.vis && !p.left && !p.vent && S.phase !== 'menu') dot([p.tx, p.tz], CONST.COLORS[p.color][1], 3 * k);
+  for (const p of S.players.values()) if (p.id !== S.id && p.vis && !p.left && !p.vent && S.phase !== 'menu') dot([p.tx, p.tz], CONST.COLORS[look(p).color][1], 3 * k);
+  if (S.track && !S.track.lost) { dot([S.track.x, S.track.z], CONST.COLORS[S.track.c][1], 4.5 * k); dot([S.track.x, S.track.z], '#6fe0ff', 7 * k, 'ring'); }
+  S.alerts = (S.alerts || []).filter((a) => a.until > Date.now()); for (const a of S.alerts) { dot([a.x, a.z], '#ff2d2d', 7 * k, 'ring'); dot([a.x, a.z], '#ff2d2d', 3 * k); }
   const [mx, my] = P(S.me.x, S.me.z); ctx.fillStyle = '#fff'; ctx.strokeStyle = '#000'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(mx, my, 4.5 * k, 0, 7); ctx.fill(); ctx.stroke();
   if (big) roomLabels(ctx, w, h, Math.max(11, Math.round(w / 62)));
 }
@@ -580,7 +600,7 @@ function doUse() {
 }
 function doAbility() {
   if (S.phase !== 'play' || S.taskOpen || !S.sub) return;
-  if (S.sub === 'scientist' || S.sub === 'guardian' || S.sub === 'detective') { sfx.click(); net.send({ t: 'ability' }); }
+  if (ABILITY_SUBS.includes(S.sub)) { sfx.click(); net.send({ t: 'ability' }); }
 }
 function doKill() { if (S.phase !== 'play' || S.killCd > 0) return; const t = findKillTarget(); if (t) { net.send({ t: 'kill', target: t.id }); world.burst(t.tx, t.tz, 0xd33a3a, 18); } }
 function doReport() { if (S.phase !== 'play') return; if (findBody()) net.send({ t: 'report' }); }
@@ -696,7 +716,7 @@ function showEnd(m) {
   S.phase = 'ended'; closeTask(); closeCams(); closeAdmin(); sfx.stopSiren(); $('redFlash').classList.remove('on'); $('meeting').classList.add('hidden'); $('hud').classList.add('hidden'); $('sabMenu').classList.add('hidden'); stopEject();
   const crewWon = m.winner === 'crew'; $('end').classList.remove('hidden');
   $('endTitle').textContent = crewWon ? 'CREWMATES WIN' : 'IMPOSTORS WIN'; $('endTitle').className = crewWon ? 'win-crew' : 'win-imp'; $('endReason').textContent = m.reason;
-  $('endRoles').innerHTML = m.roles.map((r) => `<div class="${r.role === 'imp' ? 'imp' : ''}"><span style="color:${CONST.COLORS[r.color][1]}">●</span> ${esc(r.name)} — ${r.role === 'imp' ? 'Impostor' : r.sub ? ({ engineer: 'Engineer', scientist: 'Scientist', guardian: 'Guardian angel', detective: 'Detective' })[r.sub] : 'Crewmate'}${r.alive ? '' : ' ☠'}</div>`).join('');
+  $('endRoles').innerHTML = m.roles.map((r) => `<div class="${r.role === 'imp' ? 'imp' : ''}"><span style="color:${CONST.COLORS[r.color][1]}">●</span> ${esc(r.name)} — ${r.role === 'imp' ? 'Impostor' + (r.sub ? ' (' + r.sub[0].toUpperCase() + r.sub.slice(1) + ')' : '') : r.sub ? ({ engineer: 'Engineer', scientist: 'Scientist', guardian: 'Guardian angel', detective: 'Detective', tracker: 'Tracker', noisemaker: 'Noisemaker' })[r.sub] : 'Crewmate'}${r.alive ? '' : ' ☠'}</div>`).join('');
   const host = S.hostId === S.id; $('btnAgain').classList.toggle('hidden', !host); $('endWait').classList.toggle('hidden', host);
   (crewWon === (S.role === 'crew')) ? sfx.win() : sfx.lose();
 }

@@ -6,16 +6,18 @@ const MIN_PLAYERS = 3;
 export const DEFAULT_SETTINGS = {
   maxPlayers: 12, impostors: 1, killCooldown: 25, speed: 1, tasks: 6,
   discuss: 15, vote: 45, emergencies: 1, confirmEjects: true, impostorVision: 1.5,
-  engineers: 1, scientists: 1, guardians: 1, detectives: 1,
+  engineers: 1, scientists: 1, guardians: 1, detectives: 1, trackers: 1, noisemakers: 1,
+  shapeshifters: 1, phantoms: 1, cleaners: 1,
 };
 const LIMITS = {
   maxPlayers: [3, 12], impostors: [1, 3], killCooldown: [10, 60], speed: [0.75, 1.5], tasks: [2, 12],
   discuss: [0, 60], vote: [15, 120], emergencies: [0, 3], impostorVision: [1, 2.5],
-  engineers: [0, 2], scientists: [0, 2], guardians: [0, 2], detectives: [0, 2],
+  engineers: [0, 2], scientists: [0, 2], guardians: [0, 2], detectives: [0, 2], trackers: [0, 2], noisemakers: [0, 2],
+  shapeshifters: [0, 2], phantoms: [0, 2], cleaners: [0, 2],
 };
-const INT_KEYS = new Set(['maxPlayers', 'impostors', 'killCooldown', 'tasks', 'discuss', 'vote', 'emergencies', 'engineers', 'scientists', 'guardians', 'detectives']);
+const INT_KEYS = new Set(['maxPlayers', 'impostors', 'killCooldown', 'tasks', 'discuss', 'vote', 'emergencies', 'engineers', 'scientists', 'guardians', 'detectives', 'trackers', 'noisemakers', 'shapeshifters', 'phantoms', 'cleaners']);
 const ENG_VENTS = 2, ENG_VENT_TIME = 25000, SCI_SCANS = 2, GUARD_SHIELDS = 1, SHIELD_TIME = 12000, DET_CD = 8000, NEAR_R = 10;
-const SUBS = ['engineer', 'scientist', 'guardian', 'detective'];
+const SHIFT_TIME = 25000, SHIFT_CD = 30000, PHANTOM_TIME = 8000, PHANTOM_CD = 30000, CLEAN_CD = 25000, TRACK_TIME = 25000, TRACK_USES = 2, TRACK_R = 10, ALERT_MS = 10000;
 const SAB_COOLDOWN = 30000;
 const SAB_CRIT_TIME = 45000;
 const RESULT_TIME = 8000;
@@ -79,7 +81,7 @@ export class Room {
       alive: true, role: 'crew', tasks: [], lastPos: Date.now(), inVent: false, ventId: null,
       killReadyAt: 0, emergencies: 0, vote: undefined, left: false, hold: null, lastChat: 0, joined: Date.now(),
       token: token(), ip, hat: 0, pet: 0, cams: false, discAt: 0,
-      sub: null, uses: 0, abilityAt: 0, shieldUntil: 0, ventUntil: 0, budget: 1,
+      sub: null, uses: 0, abilityAt: 0, shieldUntil: 0, ventUntil: 0, budget: 1, disguise: null, disguiseUntil: 0, cloakUntil: 0, trackId: null, trackUntil: 0,
     };
     this.players.set(id, p);
     if (this.hostId == null) this.hostId = id;
@@ -144,14 +146,22 @@ export class Room {
     for (let i = 0; i < this.settings.scientists; i++) wants.push('scientist');
     for (let i = 0; i < this.settings.guardians; i++) wants.push('guardian');
     for (let i = 0; i < this.settings.detectives; i++) wants.push('detective');
+    for (let i = 0; i < this.settings.trackers; i++) wants.push('tracker');
+    for (let i = 0; i < this.settings.noisemakers; i++) wants.push('noisemaker');
     const subs = shuffle(wants).slice(0, Math.floor(crewOrder.length / 2));
     subs.forEach((s, i) => { crewOrder[i].sub = s; });
+    const impOrder = order.filter((q) => q.role === 'imp');
+    const iwants = [];
+    for (let i = 0; i < this.settings.shapeshifters; i++) iwants.push('shapeshifter');
+    for (let i = 0; i < this.settings.phantoms; i++) iwants.push('phantom');
+    for (let i = 0; i < this.settings.cleaners; i++) iwants.push('cleaner');
+    shuffle(iwants).slice(0, impOrder.length).forEach((s, i) => { impOrder[i].sub = s; });
     const catalog = this.map.tasks;
     ps.forEach((q, i) => {
       const sp = this.spawnPos(i); q.x = sp[0]; q.z = sp[1]; q.alive = true; q.left = false; q.inVent = false; q.ventId = null;
       q.emergencies = this.settings.emergencies; q.vote = undefined; q.hold = null; q.lastPos = Date.now();
       q.killReadyAt = Date.now() + this.settings.killCooldown * 1000;
-      q.shieldUntil = 0; q.ventUntil = 0; q.abilityAt = 0; q.budget = 1; this.refill(q);
+      q.shieldUntil = 0; q.ventUntil = 0; q.abilityAt = 0; q.budget = 1; q.disguise = null; q.disguiseUntil = 0; q.cloakUntil = 0; q.trackId = null; q.trackUntil = 0; this.refill(q);
       const pick = shuffle([...catalog]).slice(0, Math.min(this.settings.tasks, catalog.length));
       q.tasks = pick.map((t) => ({ id: t.id, done: false }));
     });
@@ -175,7 +185,7 @@ export class Room {
     // drop players that left
     for (const q of [...this.players.values()]) if (q.left || !q.ws) this.players.delete(q.id);
     this.ensureHost();
-    this.list.forEach((q, i) => { q.alive = true; q.role = 'crew'; q.sub = null; q.shieldUntil = 0; q.budget = 1; q.tasks = []; q.inVent = false; const sp = this.spawnPos(i); q.x = sp[0]; q.z = sp[1]; q.lastPos = Date.now(); this.send(q, { t: 'tp', x: q.x, z: q.z }); });
+    this.list.forEach((q, i) => { q.alive = true; q.role = 'crew'; q.sub = null; q.shieldUntil = 0; q.budget = 1; q.disguise = null; q.cloakUntil = 0; q.trackId = null; q.tasks = []; q.inVent = false; const sp = this.spawnPos(i); q.x = sp[0]; q.z = sp[1]; q.lastPos = Date.now(); this.send(q, { t: 'tp', x: q.x, z: q.z }); });
     this.broadcast({ t: 'tolobby' });
     this.broadcast(this.lobbyMsg());
   }
@@ -199,7 +209,7 @@ export class Room {
     if (c) { this.hostId = c.id; if (this.phase === 'lobby' || this.phase === 'ended') this.broadcast(this.lobbyMsg()); }
   }
   refill(p) {
-    p.uses = p.sub === 'engineer' ? ENG_VENTS : p.sub === 'scientist' ? SCI_SCANS : p.sub === 'guardian' ? GUARD_SHIELDS : 0;
+    p.uses = p.sub === 'engineer' ? ENG_VENTS : p.sub === 'scientist' ? SCI_SCANS : p.sub === 'guardian' ? GUARD_SHIELDS : p.sub === 'tracker' ? TRACK_USES : 0;
   }
   forceLeave(p) {      // gave up reconnecting
     if (p.left) return;
@@ -260,11 +270,19 @@ export class Room {
     if (!r.alive) return true; // ghosts see everything
     if (!o.alive) return false; // living can't see ghosts
     if (o.inVent) return false;
+    if (o.cloakUntil > Date.now() && r.role !== 'imp') return false;   // phantom
     const rad = this.visionRadius(r);
     if (dist(r.x, r.z, o.x, o.z) <= rad && this.nav.losClear(r.x, r.z, o.x, o.z)) return true;
     return r.cams && this.camSees(o.x, o.z);
   }
 
+  trackInfo(r, now) {
+    if (!r.trackId || r.trackUntil <= now || !r.alive) return 0;
+    const t = this.players.get(r.trackId); if (!t || t.left || !t.alive) return 0;
+    if (t.inVent) return { lost: 1, left: r.trackUntil - now };
+    return { x: +t.x.toFixed(1), z: +t.z.toFixed(1), c: t.disguise != null && t.disguiseUntil > now ? (this.players.get(t.disguise) || t).color : t.color, left: r.trackUntil - now };
+  }
+  shownColor(q) { const now = Date.now(); return q.disguise != null && q.disguiseUntil > now ? (this.players.get(q.disguise) || q).color : q.color; }
   camSees(x, z) { for (const c of this.map.cams) if (dist(c.pos[0], c.pos[1], x, z) <= CONST.CAM_RADIUS && this.nav.losClear(c.pos[0], c.pos[1], x, z)) return true; return false; }
   snapshot() {
     if (this.phase !== 'lobby' && this.phase !== 'play') return;
@@ -277,7 +295,7 @@ export class Room {
       const ps = [];
       for (const o of this.players.values()) {
         if (!this.canSee(r, o)) continue;
-        ps.push({ id: o.id, x: +o.x.toFixed(2), z: +o.z.toFixed(2), ry: +o.ry.toFixed(2), mv: o.mv ? 1 : 0, al: o.alive ? 1 : 0, v: o.inVent ? 1 : 0, ...(o.shieldUntil > now && (r.id === o.id || !r.alive) ? { sh: 1 } : {}) });
+        ps.push({ id: o.id, x: +o.x.toFixed(2), z: +o.z.toFixed(2), ry: +o.ry.toFixed(2), mv: o.mv ? 1 : 0, al: o.alive ? 1 : 0, v: o.inVent ? 1 : 0, ...(o.shieldUntil > now && (r.id === o.id || !r.alive) ? { sh: 1 } : {}), ...(o.disguise != null && o.disguiseUntil > now ? { as: o.disguise } : {}), ...(o.cloakUntil > now && (r.id === o.id || r.role === 'imp' || !r.alive) ? { cl: 1 } : {}) });
       }
       const rad = this.visionRadius(r);
       const bodies = this.bodies.filter((b) => !r.alive || (dist(r.x, r.z, b.x, b.z) <= rad && this.nav.losClear(r.x, r.z, b.x, b.z)) || (r.cams && this.camSees(b.x, b.z))).map((b) => ({ id: b.id, x: b.x, z: b.z, c: b.color }));
@@ -285,7 +303,7 @@ export class Room {
         t: 'snap', ps, bodies, prog, sab, vr: rad === Infinity ? 0 : rad,
         kcd: r.role === 'imp' ? Math.max(0, r.killReadyAt - now) : 0,
         scd: r.role === 'imp' ? Math.max(0, this.sabReadyAt - now) : 0,
-        u: r.uses, acd: r.sub === 'detective' ? Math.max(0, r.abilityAt - now) : 0, vl: r.inVent && r.role !== 'imp' ? Math.max(0, r.ventUntil - now) : 0,
+        u: r.uses, acd: r.sub ? Math.max(0, r.abilityAt - now) : 0, ad: Math.max(0, (r.disguise != null ? r.disguiseUntil : r.cloakUntil) - now), tr: this.trackInfo(r, now), vl: r.inVent && r.role !== 'imp' ? Math.max(0, r.ventUntil - now) : 0,
         em: r.emergencies, dc: this.doorUntil.size ? [...this.doorUntil.keys()] : 0,
       });
     }
@@ -320,8 +338,10 @@ export class Room {
       return;
     }
     v.alive = false; v.mv = false;
-    const near = this.list.filter((q) => q.alive && !q.left && q.id !== v.id && dist(q.x, q.z, v.x, v.z) <= NEAR_R).map((q) => q.color);
+    const near = this.list.filter((q) => q.alive && !q.left && q.id !== v.id && dist(q.x, q.z, v.x, v.z) <= NEAR_R).map((q) => this.shownColor(q));
     this.bodies.push({ id: v.id, x: v.x, z: v.z, color: v.color, at: now, near });
+    if (v.sub === 'noisemaker') this.broadcast({ t: 'alert', x: v.x, z: v.z, ms: ALERT_MS });
+    if (p.cloakUntil) p.cloakUntil = 0;   // attacking breaks the cloak
     p.killReadyAt = Date.now() + this.settings.killCooldown * 1000;
     p.x = v.x; p.z = v.z; this.send(p, { t: 'tp', x: p.x, z: p.z });
     this.send(v, { t: 'dead', by: p.id });
@@ -435,10 +455,40 @@ export class Room {
     return rooms;
   }
 
+  impAbility(p, now) {
+    if (!p.alive || p.inVent) return;
+    if (now < p.abilityAt) return;
+    if (p.sub === 'shapeshifter') {
+      if (p.disguise != null && p.disguiseUntil > now) return;
+      let best = null, bd = 6;
+      for (const q of this.players.values()) { if (q.id === p.id || !q.alive || q.left || q.role === 'imp') continue; const d = dist(p.x, p.z, q.x, q.z); if (d < bd) { bd = d; best = q; } }
+      if (!best) return this.send(p, { t: 'toast', msg: 'Stand near a crewmate to copy their look.' });
+      p.disguise = best.id; p.disguiseUntil = now + SHIFT_TIME; p.abilityAt = now + SHIFT_TIME + SHIFT_CD;
+      this.send(p, { t: 'toast', msg: 'You look like ' + best.name + ' for 25 seconds.' });
+    } else if (p.sub === 'phantom') {
+      p.cloakUntil = now + PHANTOM_TIME; p.abilityAt = now + PHANTOM_TIME + PHANTOM_CD;
+      this.send(p, { t: 'toast', msg: 'Invisible for 8 seconds. Attacking breaks it.' });
+    } else if (p.sub === 'cleaner') {
+      const i = this.bodies.findIndex((b) => dist(p.x, p.z, b.x, b.z) <= CONST.REPORT_RANGE + 1.5);
+      if (i < 0) return this.send(p, { t: 'toast', msg: 'Stand next to a body to clean it.' });
+      this.bodies.splice(i, 1); p.abilityAt = now + CLEAN_CD; this.send(p, { t: 'toast', msg: 'Body cleaned.' });
+    }
+  }
+
   // ---------- crewmate special roles ----------
   onAbility(p, targetId) {
     if (this.phase !== 'play' || p.left || !p.sub) return;
     const now = Date.now();
+    if (p.role === 'imp') return this.impAbility(p, now);
+    if (p.sub === 'tracker') {
+      if (!p.alive || p.inVent) return;
+      if (p.uses <= 0) return this.send(p, { t: 'toast', msg: 'No tracking left this round.' });
+      let best = null, bd = TRACK_R;
+      for (const q of this.players.values()) { if (q.id === p.id || !q.alive || q.left || q.inVent) continue; const d = dist(p.x, p.z, q.x, q.z); if (d < bd && this.nav.losClear(p.x, p.z, q.x, q.z)) { bd = d; best = q; } }
+      if (!best) return this.send(p, { t: 'toast', msg: 'Get closer to someone you can see to track them.' });
+      p.uses--; p.trackId = best.id; p.trackUntil = now + TRACK_TIME; this.send(p, { t: 'uses', uses: p.uses }); this.send(p, { t: 'toast', msg: 'Tracking ' + best.name + ' for 25 seconds.' });
+      return;
+    }
     if (p.sub === 'scientist') {
       if (!p.alive || p.inVent) return;
       if (this.sab && this.sab.kind !== 'lights') return this.send(p, { t: 'toast', msg: 'Comms are down during this sabotage.' });
@@ -480,7 +530,7 @@ export class Room {
   startMeeting(caller, bodyId) {
     const now = Date.now();
     this.phase = 'meeting'; this.openAllDoors(true);
-    for (const p of this.players.values()) { p.vote = undefined; p.inVent = false; p.mv = false; p.cams = false; }
+    for (const p of this.players.values()) { p.vote = undefined; p.inVent = false; p.mv = false; p.cams = false; p.disguise = null; p.disguiseUntil = 0; p.cloakUntil = 0; p.trackId = null; p.trackUntil = 0; }
     // pause sabotage timers
     if (this.sab && this.sab.until) this.sab.pausedLeft = this.sab.until - now;
     const m = this.meeting = {
@@ -572,7 +622,7 @@ export class Room {
     for (const p of this.players.values()) if (p.discAt && !p.ws && !p.left && now - p.discAt > DISC_GRACE) this.forceLeave(p);
     if (!this.list.some((q) => q.ws && !q.left)) { if (!this.emptySince) this.emptySince = now; else if (now - this.emptySince > 120000) { this.players.clear(); this.onEmpty && this.onEmpty(this); return; } } else this.emptySince = 0;
     if (this.doorUntil.size) { let ch = false; for (const [id, t] of this.doorUntil) if (now >= t) { this.nav.setDoor(this.doorsById.get(id).rect, false); this.doorUntil.delete(id); ch = true; } if (ch) this.broadcast({ t: 'doors', closed: [...this.doorUntil.keys()] }); }
-    if (this.phase === 'play') for (const p of this.players.values()) if (p.inVent && p.ventUntil && now >= p.ventUntil) this.onVent(p, null);
+    if (this.phase === 'play') for (const p of this.players.values()) { if (p.inVent && p.ventUntil && now >= p.ventUntil) this.onVent(p, null); if (p.disguise != null && now >= p.disguiseUntil) { p.disguise = null; } }
     if (this.phase === 'play' && this.sab) {
       if (this.sab.kind === 'reactor') {
         if (this.holdValid('A') && this.holdValid('B')) this.endSab(null);

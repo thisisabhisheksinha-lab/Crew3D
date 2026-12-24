@@ -258,7 +258,7 @@ ps = mk(5); room.start(ps[0]);
 function DISC_MS() { return 95000; }
 
 {
-  room = new Room('ROLE', nav, map, () => {}); room.applySettings({ impostors: 1, engineers: 1, scientists: 1, guardians: 1, detectives: 1 });
+  room = new Room('ROLE', nav, map, () => {}); room.applySettings({ impostors: 1, engineers: 1, scientists: 1, guardians: 1, detectives: 1, trackers: 0, noisemakers: 0, shapeshifters: 0, phantoms: 0, cleaners: 0 });
   ps = []; for (let i = 0; i < 9; i++) ps.push(room.addPlayer(fakeWs(), 'R' + i).p);
   room.start(ps[0]);
   const subs = ps.map((p) => p.sub).filter(Boolean); assert.equal(new Set(subs).size, subs.length, 'unique roles'); assert.equal(subs.length, 4, 'all four roles assigned');
@@ -285,5 +285,37 @@ function DISC_MS() { return 95000; }
   by.x = target.x + 0.5; by.z = target.z; by.killReadyAt = 0; room.onKill(by, target.id); assert(target.alive, 'shield blocks the kill'); assert(has(by, 'blocked')); assert(by.killReadyAt > Date.now(), 'killer gets a short cooldown');
   by.killReadyAt = 0; room.onKill(by, target.id); assert(!target.alive, 'shield is single use');
   console.log('ok  special crewmate roles (engineer, scientist, detective, guardian angel)');
+}
+
+{
+  // ---- more roles: tracker, noisemaker, shapeshifter, phantom, cleaner ----
+  const mkRoom = (cfg, n) => { room = new Room('R2', nav, map, () => {}); room.applySettings({ engineers: 0, scientists: 0, guardians: 0, detectives: 0, trackers: 0, noisemakers: 0, shapeshifters: 0, phantoms: 0, cleaners: 0, ...cfg }); const a = []; for (let i = 0; i < n; i++) a.push(room.addPlayer(fakeWs(), 'Q' + i).p); room.start(a[0]); return a; };
+  // impostor roles are assigned only to impostors
+  ps = mkRoom({ impostors: 2, shapeshifters: 1, phantoms: 1 }, 7);
+  assert.deepEqual(ps.filter((p) => p.role === 'imp').map((p) => p.sub).sort(), ['phantom', 'shapeshifter']); assert(ps.filter((p) => p.role === 'crew').every((p) => !p.sub));
+  // shapeshifter: others see the copied identity, ends by itself, cooldown, ends at meeting
+  ps = mkRoom({ impostors: 1, shapeshifters: 1 }, 5); adv(21000);
+  { const ss = ps.find((p) => p.sub === 'shapeshifter'), tgt = ps.find((p) => p.role === 'crew'), obs = ps.find((p) => p.role === 'crew' && p !== tgt);
+    ss.x = tgt.x + 1; ss.z = tgt.z; obs.x = ss.x + 1; obs.z = ss.z; ps.forEach((q) => { if (q !== ss && q !== obs) { q.x = ss.x; q.z = ss.z; } }); room.onAbility(ss, null); room.snapshot();
+    assert(ss.disguise != null && ss.disguise !== ss.id); assert.equal(last(obs, 'snap').ps.find((o) => o.id === ss.id).as, ss.disguise, 'observer sees the disguise'); assert.equal(last(ss, 'snap').ps.find((o) => o.id === ss.id).as, ss.disguise);
+    adv(26000); room.snapshot(); assert(last(obs, 'snap').ps.find((o) => o.id === ss.id).as === undefined, 'disguise expires');
+    room.onAbility(ss, null); assert(ss.disguise == null, 'cooldown after disguise'); }
+  // phantom: invisible to crew and visible to impostors/ghosts; kill breaks it
+  ps = mkRoom({ impostors: 1, phantoms: 1 }, 5); adv(21000);
+  { const ph = ps.find((p) => p.sub === 'phantom'), cr = ps.filter((p) => p.role === 'crew'); cr.forEach((c) => { c.x = ph.x + 1; c.z = ph.z; });
+    room.snapshot(); assert(last(cr[0], 'snap').ps.find((o) => o.id === ph.id), 'visible normally'); room.onAbility(ph, null); room.snapshot();
+    assert(!last(cr[0], 'snap').ps.find((o) => o.id === ph.id), 'invisible to crew'); assert(last(ph, 'snap').ps.find((o) => o.id === ph.id).cl === 1);
+    ph.killReadyAt = 0; room.onKill(ph, cr[0].id); assert(ph.cloakUntil === 0, 'attack ends invisibility'); }
+  // cleaner removes a body, then cannot report it
+  ps = mkRoom({ impostors: 1, cleaners: 1 }, 5); adv(21000);
+  { const cl = ps.find((p) => p.sub === 'cleaner'), v = ps.find((p) => p.role === 'crew'); v.x = cl.x + 0.8; v.z = cl.z; cl.killReadyAt = 0; room.onKill(cl, v.id); assert.equal(room.bodies.length, 1);
+    room.onAbility(cl, null); assert.equal(room.bodies.length, 0, 'body cleaned'); }
+  // tracker follows a visible player; noisemaker alerts everyone on death
+  ps = mkRoom({ impostors: 1, trackers: 1, noisemakers: 1 }, 7); adv(21000);
+  { const tr = ps.find((p) => p.sub === 'tracker'), nm = ps.find((p) => p.sub === 'noisemaker'), imp = ps.find((p) => p.role === 'imp'), tg = ps.find((p) => p.role === 'crew' && !p.sub);
+    ps.forEach((q) => { if (q !== tr && q !== tg) { q.x = tr.x - 6; q.z = tr.z; } }); tg.x = tr.x + 1.5; tg.z = tr.z; room.onAbility(tr, null); assert.equal(tr.trackId, tg.id); room.snapshot(); const tinfo = last(tr, 'snap').tr; assert(tinfo && Math.abs(tinfo.x - tg.x) < 0.2, 'tracker gets position');
+    tg.x = tg.x + 5; room.snapshot(); assert(last(tr, 'snap').tr.x > tinfo.x, 'tracking follows');
+    nm.x = imp.x + 0.8; nm.z = imp.z; imp.killReadyAt = 0; room.onKill(imp, nm.id); assert(ps.every((p) => has(p, 'alert')), 'noisemaker alert reaches everyone'); }
+  console.log('ok  more roles (shapeshifter, phantom, cleaner, tracker, noisemaker)');
 }
 console.log('\nALL RULE TESTS PASSED');
