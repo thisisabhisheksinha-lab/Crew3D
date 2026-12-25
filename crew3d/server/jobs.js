@@ -12,12 +12,16 @@ const COMMON = [
   () => ({ id: 'wires', name: 'Fix Wiring', steps: shuffle(['ele_wire', 'sec_wire', 'nav_wire']).map((s, i) => S(s, `Fix Wiring (${i + 1}/3)`, 'wires')) }),
 ];
 const LONG = [
+  () => ({ id: 'reactor', name: 'Start Reactor', steps: [S('reactor_start', 'Start Reactor', 'simon')] }),
   () => ({ id: 'fuel', name: 'Fuel Engines', steps: [S('sto_fuel', 'Grab Fuel', 'hold', { label: 'fuel up' }), S('upe_fuel', 'Fuel Upper Engine', 'hold', { label: 'fuel' }), S('sto_fuel', 'Grab Fuel', 'hold', { label: 'fuel up' }), S('loe_fuel', 'Fuel Lower Engine', 'hold', { label: 'fuel' })] }),
   () => { const src = pick(DL_SRC); return { id: 'data', name: 'Download then Upload Data', steps: [S(src, 'Download Data', 'download'), S('adm_up', 'Upload Data', 'upload')] }; },
   () => { const t = pick(Object.keys(DIV_TARGETS)); return { id: 'divert', name: 'Divert Power to ' + DIV_TARGETS[t], steps: [S('ele_div', 'Divert Power to ' + DIV_TARGETS[t], 'divert', { target: DIV_TARGETS[t] }), S(t, 'Accept Diverted Power', 'lever')] }; },
   () => ({ id: 'align', name: 'Align Engine Output', steps: [S('upe_align', 'Align Upper Engine', 'align'), S('loe_align', 'Align Lower Engine', 'align')] }),
 ];
 const SHORT = [
+  () => ({ id: 'beverage', name: 'Buy Beverage', steps: [S('caf_bev', 'Buy Beverage', 'beverage')] }),
+  () => ({ id: 'wifi', name: 'Reboot Wifi', steps: [S('com_wifi', 'Reboot Wifi', 'wifi')] }),
+  () => ({ id: 'cleanvent', name: 'Clean Vent', steps: [S(pick(['vent_caf', 'vent_med']), 'Clean Vent', 'cleanvent')] }),
   () => ({ id: 'asteroids', name: 'Clear Asteroids', visual: true, steps: [S('wep_ast', 'Clear Asteroids', 'asteroids')] }),
   () => ({ id: 'steer', name: 'Stabilize Steering', steps: [S('nav_steer', 'Stabilize Steering', 'steering')] }),
   () => ({ id: 'chart', name: 'Chart Course', steps: [S('nav_chart', 'Chart Course', 'chart')] }),

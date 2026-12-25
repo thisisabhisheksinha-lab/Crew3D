@@ -295,9 +295,66 @@ function divert(root, api, opts) {
   return () => {};
 }
 
+// ---------- start reactor: repeat the growing light pattern ----------
+function simon(root, api) {
+  const say = msgLine(root); const rounds = 5; const seq = Array.from({ length: rounds }, () => (Math.random() * 9) | 0);
+  const lvl = h('<div class="tmsg" style="font-weight:700"></div>'); root.appendChild(lvl);
+  const grid = h('<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:260px;margin:8px auto"></div>'); root.appendChild(grid);
+  const cells = []; for (let i = 0; i < 9; i++) { const c = h('<button style="height:72px;background:#16305f;border:2px solid #4a6fb5;transition:background .12s"></button>'); c.disabled = true; cells.push(c); grid.appendChild(c); }
+  let round = 1, pos = 0, accept = false, dead = false; const timers = [];
+  const flash = (i, col = '#ffd400') => { cells[i].style.background = col; setTimeout(() => { cells[i].style.background = '#16305f'; }, 380); };
+  const play = () => {
+    accept = false; pos = 0; cells.forEach((c) => (c.disabled = true)); lvl.textContent = `Round ${round}/${rounds} — watch`; say('Memorise the pattern');
+    for (let k = 0; k < round; k++) timers.push(setTimeout(() => { if (!dead) { flash(seq[k]); api.sfx.click(); } }, 700 + k * 650));
+    timers.push(setTimeout(() => { if (dead) return; accept = true; cells.forEach((c) => (c.disabled = false)); lvl.textContent = `Round ${round}/${rounds} — your turn`; say('Repeat it'); }, 700 + round * 650));
+  };
+  cells.forEach((c, i) => { c.onclick = () => {
+    if (!accept) return; flash(i, '#6dff9c');
+    if (i !== seq[pos]) { api.sfx.wrong(); say('Wrong! Starting again'); round = 1; accept = false; timers.push(setTimeout(play, 900)); return; }
+    api.sfx.click(); pos++;
+    if (pos >= round) { accept = false; if (round >= rounds) { say('Reactor started!'); timers.push(setTimeout(() => api.done(), 400)); } else { round++; timers.push(setTimeout(play, 700)); } }
+  }; });
+  play();
+  return () => { dead = true; timers.forEach(clearTimeout); };
+}
+
+// ---------- buy beverage ----------
+function beverage(root, api) {
+  const set = progressBar(root), say = msgLine(root); say('Press the button to dispense your drink');
+  const btn = h('<button class="tbtn">Dispense</button>'); root.appendChild(btn); let t = 0, state = 0, iv = 0;
+  btn.onclick = () => {
+    if (state === 0) { state = 1; btn.disabled = true; api.sfx.click(); say('Filling…'); const t0 = Date.now(); iv = setInterval(() => { t = (Date.now() - t0) / 3000; set(Math.min(1, t)); if (t >= 1) { clearInterval(iv); state = 2; btn.disabled = false; btn.textContent = '🥤 Take the cup'; say('Done! Grab it'); api.sfx.good(); } }, 100); }
+    else if (state === 2) { api.done(); }
+  };
+  return () => clearInterval(iv);
+}
+
+// ---------- reboot wifi ----------
+function wifi(root, api) {
+  const set = progressBar(root), say = msgLine(root); say('Switch the router off, wait, then switch it on');
+  const btn = h('<button class="tbtn">Switch OFF</button>'); root.appendChild(btn); let state = 0, iv = 0, t = 0;
+  btn.onclick = () => {
+    if (state === 0) { state = 1; btn.disabled = true; api.sfx.click(); say('Rebooting… 📡'); const t0 = Date.now(); iv = setInterval(() => { t = (Date.now() - t0) / 4000; set(Math.min(1, t)); if (t >= 1) { clearInterval(iv); state = 2; btn.disabled = false; btn.textContent = 'Switch ON'; say('Ready'); } }, 100); }
+    else if (state === 2) { api.sfx.good(); say('Wifi restored!'); btn.disabled = true; setTimeout(() => api.done(), 350); }
+  };
+  return () => clearInterval(iv);
+}
+
+// ---------- clean vent: clear all the leaves ----------
+function cleanvent(root, api) {
+  const say = msgLine(root); const n = 9; let left = n; say(`Tap the leaves to clear the vent (${left} left)`);
+  const box = h('<div style="position:relative;height:230px;margin:8px 0;border:3px solid #555;border-radius:10px;overflow:hidden;background:repeating-linear-gradient(0deg,#222 0 12px,#2b2b2b 12px 24px)"></div>'); root.appendChild(box);
+  for (let i = 0; i < n; i++) {
+    const l = h(`<button style="position:absolute;left:${rnd(4, 84)}%;top:${rnd(4, 78)}%;width:44px;height:44px;border:0;border-radius:50% 0 50% 0;background:${['#3a8f3a', '#7ba33a', '#b5832a'][i % 3]};transform:rotate(${rnd(0, 360)}deg);font-size:0"></button>`);
+    l.onclick = () => { api.sfx.click(); l.style.transition = 'all .3s'; l.style.transform += ' translateY(-80px) scale(.1)'; l.style.opacity = 0; l.disabled = true; left--; say(left ? `Tap the leaves to clear the vent (${left} left)` : 'Vent is clean!'); if (!left) setTimeout(() => api.done(), 400); };
+    box.appendChild(l);
+  }
+  return () => {};
+}
+
 const GAMES = {
   download: (r, a) => download(r, a, 'Download'), upload: (r, a) => download(r, a, 'Upload'),
   hold: (r, a, o) => hold(r, a, o.label || 'fuel', 4), scan: (r, a) => hold(r, a, 'scan', 5),
-  wires, swipe, align, chart, distributor, divert, asteroids, steering, filter, shields, manifolds, sample, lever, lights, reactor, o2,
+  wires, swipe, align, chart, distributor, divert, simon, beverage, wifi, cleanvent, asteroids, steering, filter, shields, manifolds, sample, lever, lights, reactor, o2,
 };
 export function openGame(type, root, api, opts = {}) { root.innerHTML = ''; return (GAMES[type] || GAMES.download)(root, api, opts); }
