@@ -68,3 +68,7 @@ Run the rules test with `node test/sim.mjs`.
 
 ## v3.4
 - Shapeshifter: pressing SHIFT (Q) opens a dialog listing every living player; pick whose appearance to copy (25 s).
+
+## v3.5
+- Top view limited to roughly one room (zoom 8-18).
+- Multi-step common/long/short tasks, new mini-games, visual tasks.
