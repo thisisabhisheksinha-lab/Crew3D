@@ -72,3 +72,6 @@ Run the rules test with `node test/sim.mjs`.
 ## v3.5
 - Top view limited to roughly one room (zoom 8-18).
 - Multi-step common/long/short tasks, new mini-games, visual tasks.
+
+## v3.8
+- Task system: common/long/short, multi-step jobs, Chart Course, Calibrate Distributor, Divert Power, visual task ring. Top view removed.
