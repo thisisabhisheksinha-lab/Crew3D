@@ -1,7 +1,7 @@
 // Headless rules test: drives Room directly with fake sockets and a fake clock.
 import fs from 'fs';
 import assert from 'assert';
-import { Nav } from '../shared/nav.js';
+import { Nav, CONST } from '../shared/nav.js';
 import { Room } from '../server/game.js';
 
 const map = JSON.parse(fs.readFileSync(new URL('../public/assets/mapdata.json', import.meta.url)));
@@ -240,6 +240,9 @@ ps = mk(5); room.start(ps[0]);
   room.setCosmetic(b, 3, 2); assert.equal(b.hat, 3); room.setCosmetic(b, 99, -4); assert.equal(b.hat, 3);
   room.kick(b, a.id); assert.equal(room.players.size, 2, 'non-host cannot kick');
   room.kick(a, b.id); assert.equal(room.players.size, 1); assert(room.addPlayer(fakeWs(), 'B2', '2.2.2.2').error, 'kicked ip is banned');
+  { const r2 = new Room('S2', nav, map, () => {}); r2.applySettings({ crewVision: 9, killRange: 0, taskBar: 7.4 }); assert.equal(r2.settings.crewVision, 1.5); assert.equal(r2.settings.killRange, 1.5); assert.equal(r2.settings.taskBar, 2);
+    r2.applySettings({ crewVision: 0.5, killRange: 4, taskBar: 1 }); const pl = r2.addPlayer(fakeWs(), 'P', '9.9.9.1').p; pl.alive = true; r2.phase = 'play';
+    assert.equal(r2.visionRadius(pl), CONST.VIEW_CREW * 0.5, 'crew vision setting'); }
   console.log('ok  creation settings, cosmetics, kick+ban');
 }
 

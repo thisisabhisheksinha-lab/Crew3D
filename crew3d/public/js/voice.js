@@ -52,7 +52,12 @@ export class Voice {
       src.connect(g).connect(this.ctx.destination); peer.gain = g;
       this.watch(id, stream);
     };
-    pc.onconnectionstatechange = () => { if (['failed', 'closed'].includes(pc.connectionState)) this.drop(id); };
+    pc.onconnectionstatechange = () => {
+      const st = pc.connectionState;
+      if (st === 'disconnected') { clearTimeout(peer.dt); peer.dt = setTimeout(() => { if (pc.connectionState === 'disconnected') { try { pc.restartIce(); } catch {} } }, 3000); }
+      if (st === 'failed') { this.drop(id); if (this.onFail) this.onFail(id); }
+      if (st === 'closed') this.drop(id);
+    };
     if (initiator) {
       pc.createOffer().then((o) => pc.setLocalDescription(o)).then(() => this.net.send({ t: 'rtc', to: id, data: { sdp: pc.localDescription } })).catch(() => {});
     }

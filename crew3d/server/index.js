@@ -147,3 +147,9 @@ setInterval(() => {
 }, 25000);
 
 server.listen(PORT, () => console.log(`Crew3D listening on :${PORT}`));
+// Keep a free Render instance awake: ping our own public URL every 10 minutes while anyone is connected or recently was.
+const SELF = process.env.RENDER_EXTERNAL_URL || process.env.KEEPALIVE_URL;
+if (SELF && process.env.KEEPALIVE !== '0') {
+  setInterval(() => { fetch(SELF.replace(/\/$/, '') + '/healthz').catch(() => {}); }, 10 * 60 * 1000).unref();
+  console.log('keep-alive ping on for', SELF);
+}

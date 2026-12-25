@@ -75,3 +75,10 @@ Run the rules test with `node test/sim.mjs`.
 
 ## v3.8
 - Task system: common/long/short, multi-step jobs, Chart Course, Calibrate Distributor, Divert Power, visual task ring. Top view removed.
+
+## v4.0
+- New host settings: crewmate vision, kill distance, task bar mode (live / only after meetings / hidden).
+- Kill screen ("YOU WERE KILLED, killed by <colour>") with camera shake; voice volume and sound volume sliders on the menu; local win record on the menu.
+- Voice: automatic retry when a connection fails and ICE restart on drops. For players behind strict networks add a TURN server: set env `ICE_SERVERS` on Render, e.g. `[{"urls":"stun:stun.l.google.com:19302"},{"urls":"turn:YOUR_HOST:3478","username":"U","credential":"P"}]` (free tiers exist at metered.ca / Open Relay).
+- Keep-alive: on Render the server pings its own public URL every 10 minutes (uses `RENDER_EXTERNAL_URL`, set automatically; set `KEEPALIVE=0` to turn off). Render's free tier can still sleep if the service restarts.
+- Animations: slam banners (emergency meeting, dead body reported, sabotage), animated role reveal with crew silhouettes, task-complete pop, vent dust puffs, win confetti, staggered voting cards.

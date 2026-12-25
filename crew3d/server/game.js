@@ -7,6 +7,7 @@ const MIN_PLAYERS = 3;
 export const DEFAULT_SETTINGS = {
   maxPlayers: 12, impostors: 1, killCooldown: 25, speed: 1, tasks: 6,
   discuss: 15, vote: 45, emergencies: 1, confirmEjects: true,
+  crewVision: 1, killRange: 2.8, taskBar: 0,
 };
 const IMP_VISION = 1.5;
 const CREW_ROLES = ['engineer', 'scientist', 'guardian', 'detective', 'tracker', 'noisemaker'];
@@ -14,8 +15,9 @@ const IMP_ROLES = ['shapeshifter', 'phantom', 'cleaner'];
 const LIMITS = {
   maxPlayers: [3, 12], impostors: [1, 3], killCooldown: [10, 60], speed: [0.75, 1.5], tasks: [2, 12],
   discuss: [0, 60], vote: [15, 120], emergencies: [0, 3],
+  crewVision: [0.5, 1.5], killRange: [1.5, 4.5], taskBar: [0, 2],
 };
-const INT_KEYS = new Set(['maxPlayers', 'impostors', 'killCooldown', 'tasks', 'discuss', 'vote', 'emergencies']);
+const INT_KEYS = new Set(['maxPlayers', 'impostors', 'killCooldown', 'tasks', 'discuss', 'vote', 'emergencies', 'taskBar']);
 const ENG_VENTS = 2, ENG_VENT_TIME = 25000, SCI_SCANS = 2, GUARD_SHIELDS = 1, SHIELD_TIME = 12000, DET_CD = 8000, NEAR_R = 10;
 const SHIFT_TIME = 25000, SHIFT_CD = 30000, PHANTOM_TIME = 8000, PHANTOM_CD = 30000, CLEAN_CD = 25000, TRACK_TIME = 25000, TRACK_USES = 2, TRACK_R = 10, ALERT_MS = 10000;
 const SAB_COOLDOWN = 30000;
@@ -153,7 +155,7 @@ export class Room {
       q.emergencies = this.settings.emergencies; q.vote = undefined; q.hold = null; q.lastPos = Date.now();
       q.killReadyAt = Date.now() + this.settings.killCooldown * 1000;
       q.shieldUntil = 0; q.ventUntil = 0; q.abilityAt = 0; q.budget = 1; q.disguise = null; q.disguiseUntil = 0; q.cloakUntil = 0; q.trackId = null; q.trackUntil = 0; this.refill(q);
-      q.tasks = buildTasks(this.map, this.settings.tasks, common); q.visUntil = 0;
+      q.tasks = buildTasks(this.map, this.settings.tasks, common); q.visUntil = 0; this.shownProg = 0;
     });
     this.bodies = []; this.sab = null; this.sabReadyAt = Date.now() + 20000; this.meeting = null;
     this.openAllDoors(false); for (const d of this.map.doors) this.doorReady.set(d.room, Date.now() + 20000);
@@ -248,9 +250,10 @@ export class Room {
 
   visionRadius(p) {
     if (!p.alive || this.phase !== 'play') return Infinity;
-    if (p.role === 'imp') return CONST.VIEW_CREW * IMP_VISION;
-    if (this.sab && this.sab.kind === 'lights') return CONST.VIEW_LIGHTS_OUT;
-    return CONST.VIEW_CREW;
+    const cv = CONST.VIEW_CREW * (this.settings.crewVision || 1);
+    if (p.role === 'imp') return cv * IMP_VISION;
+    if (this.sab && this.sab.kind === 'lights') return Math.min(CONST.VIEW_LIGHTS_OUT, cv);
+    return cv;
   }
 
   canSee(r, o) {
@@ -278,7 +281,9 @@ export class Room {
     if (this.phase !== 'lobby' && this.phase !== 'play') return;
     const now = Date.now();
     const total = this.totalTasks();
-    const prog = total ? this.doneTasks() / total : 0;
+    const live = total ? this.doneTasks() / total : 0;
+    const tb = this.settings.taskBar | 0; if (tb === 0 || this.shownProg == null) this.shownProg = live;
+    const prog = tb === 2 ? -1 : tb === 1 ? this.shownProg : live;
     const sab = this.sab ? { kind: this.sab.kind, left: Math.max(0, this.sab.until ? this.sab.until - now : 0), ok: this.sab.ok || null, holdA: this.holdValid('A'), holdB: this.holdValid('B') } : null;
     for (const r of this.players.values()) {
       if (r.left || !r.ws) continue;
@@ -320,7 +325,7 @@ export class Room {
     if (Date.now() < p.killReadyAt) return;
     const v = this.players.get(targetId);
     if (!v || !v.alive || v.role === 'imp' || v.left || v.inVent) return;
-    if (dist(p.x, p.z, v.x, v.z) > CONST.KILL_RANGE) return;
+    if (dist(p.x, p.z, v.x, v.z) > (this.settings.killRange || CONST.KILL_RANGE)) return;
     const now = Date.now();
     if (v.shieldUntil > now) {   // guardian angel shield absorbs the kill
       v.shieldUntil = 0; p.killReadyAt = now + 5000;
@@ -523,7 +528,7 @@ export class Room {
   }
   startMeeting(caller, bodyId) {
     const now = Date.now();
-    this.phase = 'meeting'; this.openAllDoors(true);
+    this.phase = 'meeting'; this.openAllDoors(true); { const tt = this.totalTasks(); this.shownProg = tt ? this.doneTasks() / tt : 0; }
     for (const p of this.players.values()) { p.vote = undefined; p.inVent = false; p.mv = false; p.cams = false; p.disguise = null; p.disguiseUntil = 0; p.cloakUntil = 0; p.trackId = null; p.trackUntil = 0; }
     // pause sabotage timers
     if (this.sab && this.sab.until) this.sab.pausedLeft = this.sab.until - now;

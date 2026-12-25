@@ -16,6 +16,7 @@
 <body>
 <canvas id="c"></canvas>
 <div id="topMask"></div>
+<div id="killScreen" class="hidden"><div><h1>YOU WERE KILLED</h1><p id="killBy"></p></div></div>
 <div id="vignette"></div>
 
 <!-- MAIN MENU -->
@@ -31,7 +32,9 @@
     <button id="btnBrowse" class="ghost wide">Browse public games</button>
     <div id="publicList"></div>
     <p id="menuErr" class="err"></p>
-    <p class="tiny">3 to 12 players · works on phones, tablets and computers · voice chat needs microphone permission · <a href="#" id="howto">How to play</a> · <span id="ver">v3.8</span></p>
+    <div id="prefs"><label>🎤 Voice volume <input id="volVoice" type="range" min="0" max="100"></label><label>🔊 Sound volume <input id="volSfx" type="range" min="0" max="100"></label></div>
+    <p id="stats" class="tiny"></p>
+    <p class="tiny">3 to 12 players · works on phones, tablets and computers · voice chat needs microphone permission · <a href="#" id="howto">How to play</a> · <span id="ver">v4.0</span></p>
   </div>
 </div>
 

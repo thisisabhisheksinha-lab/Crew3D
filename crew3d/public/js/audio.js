@@ -4,9 +4,10 @@ export class Sfx {
   init() {
     if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume(); return; }
     this.ctx = new (window.AudioContext || window.webkitAudioContext)();
-    this.master = this.ctx.createGain(); this.master.gain.value = 0.5; this.master.connect(this.ctx.destination);
+    this.master = this.ctx.createGain(); this.master.gain.value = 0.5 * (this.vol ?? 1); this.master.connect(this.ctx.destination);
   }
-  toggle() { this.on = !this.on; if (this.master) this.master.gain.value = this.on ? 0.5 : 0; return this.on; }
+  toggle() { this.on = !this.on; if (this.master) this.master.gain.value = this.on ? 0.5 * (this.vol ?? 1) : 0; return this.on; }
+  setVol(v) { this.vol = v; if (this.master && this.on) this.master.gain.value = 0.5 * v; }
   tone(f, dur, type = 'sine', vol = 0.3, slideTo = null, delay = 0) {
     if (!this.ctx) return; const t = this.ctx.currentTime + delay;
     const o = this.ctx.createOscillator(), g = this.ctx.createGain();
