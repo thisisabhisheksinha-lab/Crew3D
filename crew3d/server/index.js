@@ -20,8 +20,12 @@ const app = express();
 app.disable('x-powered-by');
 app.use(compression());
 app.use('/vendor/three', express.static(path.join(root, 'node_modules/three'), { maxAge: '7d' }));
-app.use('/shared', express.static(path.join(root, 'shared')));
-app.use(express.static(path.join(root, 'public'), { maxAge: '1h' }));
+app.use('/shared', express.static(path.join(root, 'shared'), { setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache') }));
+app.use(express.static(path.join(root, 'public'), {
+  maxAge: '1h',
+  // code and pages are always revalidated, so players never run an old script after an update (big assets stay cached)
+  setHeaders: (res, file) => { if (/\.(js|css|html|json)$/.test(file)) res.setHeader('Cache-Control', 'no-cache'); },
+}));
 app.get('/healthz', (_q, r) => r.send('ok'));
 app.get('/api/ice', (_q, r) => {
   let ice = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }];

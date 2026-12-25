@@ -148,7 +148,7 @@ ps = mk(5); room.start(ps[0]);
   room.onVent(im, v2.id); assert.equal(im.ventId, v2.id);
   const far = map.vents.find((x) => x.group !== v.group); room.onVent(im, far.id); assert.equal(im.ventId, v2.id, 'cannot jump to other vent network');
   room.onVent(im, null); assert(!im.inVent);
-  const crewVent = ps.find((p) => p.role === 'crew' && !p.sub); crewVent.x = v.pos[0]; crewVent.z = v.pos[1]; room.onVent(crewVent, v.id); assert(!crewVent.inVent, 'crew cannot vent');
+  const crewVent = ps.find((p) => p.role === 'crew' && p.sub !== 'engineer'); crewVent.x = v.pos[0]; crewVent.z = v.pos[1]; room.onVent(crewVent, v.id); assert(!crewVent.inVent, 'crew cannot vent');
   console.log('ok  vents (network, hidden, crew blocked)');
 }
 
@@ -263,7 +263,7 @@ function DISC_MS() { return 95000; }
     room = new Room('RND', nav, map, () => {}); room.applySettings({ impostors: 2 }); const pp = []; for (let i = 0; i < 9; i++) pp.push(room.addPlayer(fakeWs(), 'R' + i).p); room.start(pp[0]);
     const im = pp.filter((p) => p.role === 'imp'), cr = pp.filter((p) => p.role === 'crew');
     assert.equal(im.length, 2); assert(im.every((p) => ['shapeshifter', 'phantom', 'cleaner'].includes(p.sub)) && new Set(im.map((p) => p.sub)).size === 2, 'each impostor gets a different impostor role');
-    const cs = cr.map((p) => p.sub).filter(Boolean); assert.equal(cs.length, Math.floor(cr.length / 2), 'half the crew get a role'); assert.equal(new Set(cs).size, cs.length); assert(cs.every((s) => ['engineer', 'scientist', 'guardian', 'detective', 'tracker', 'noisemaker'].includes(s)));
+    const cs = cr.map((p) => p.sub); assert(cs.every(Boolean), 'every crewmate gets a role'); assert.equal(new Set(cs).size, Math.min(cs.length, 6), 'no repeats until every role is used'); assert(cs.every((s) => ['engineer', 'scientist', 'guardian', 'detective', 'tracker', 'noisemaker'].includes(s)));
   }
   room = new Room('ROLE', nav, map, () => {}); ps = []; for (let i = 0; i < 9; i++) ps.push(room.addPlayer(fakeWs(), 'R' + i).p);
   room.start(ps[0]);

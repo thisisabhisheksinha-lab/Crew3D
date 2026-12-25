@@ -138,12 +138,14 @@ export class Room {
     const nImp = clamp(this.settings.impostors | 0, 1, maxImp);
     const order = shuffle([...ps]);
     order.forEach((q, i) => { q.role = i < nImp ? 'imp' : 'crew'; q.sub = null; });
-    // Random special roles: every impostor gets a different impostor role, and up to half of the crew get a different crew role.
+    // Random roles: every crewmate gets a crew role and every impostor gets an impostor role.
+    // Roles are dealt like cards (no repeats until the whole set has been used).
     const crewOrder = order.filter((q) => q.role === 'crew');
-    shuffle([...CREW_ROLES]).slice(0, Math.floor(crewOrder.length / 2)).forEach((s, i) => { crewOrder[i].sub = s; });
+    let deck = [];
+    for (const q of crewOrder) { if (!deck.length) deck = shuffle([...CREW_ROLES]); q.sub = deck.pop(); }
     const impOrder = order.filter((q) => q.role === 'imp');
-    const iroles = shuffle([...IMP_ROLES]);
-    impOrder.forEach((q, i) => { q.sub = iroles[i % iroles.length]; });
+    let ideck = [];
+    for (const q of impOrder) { if (!ideck.length) ideck = shuffle([...IMP_ROLES]); q.sub = ideck.pop(); }
     const catalog = this.map.tasks;
     ps.forEach((q, i) => {
       const sp = this.spawnPos(i); q.x = sp[0]; q.z = sp[1]; q.alive = true; q.left = false; q.inVent = false; q.ventId = null;
