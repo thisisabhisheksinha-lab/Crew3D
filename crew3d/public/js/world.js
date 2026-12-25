@@ -13,7 +13,7 @@ export class World {
     this.scene.background = new THREE.Color(0x02040a);
     this.scene.fog = new THREE.Fog(0x000000, 500, 1000);
     this.cam = new THREE.PerspectiveCamera(55, 1, 0.1, 400);
-    this.yaw = 0.0; this.pitch = 0.95; this.dist = 8.5; this.mode = 'tpp'; this.topDist = 42; this.fppPitch = 0; this.shake = 0;
+    this.yaw = 0.0; this.pitch = 0.95; this.dist = 8.5; this.mode = 'tpp'; this.topDist = 10; this.fppPitch = 0; this.shake = 0;
     this.camPos = new THREE.Vector3(); this.camInit = false;
     this.scene.add(new THREE.HemisphereLight(0xdfe9ff, 0x556070, 1.15));
     const sun = new THREE.DirectionalLight(0xffffff, 1.0); sun.position.set(30, 60, 20); this.scene.add(sun);
@@ -32,7 +32,7 @@ export class World {
     if (this.cam) this.resize();
   }
   setQuality(q) { this.quality = q; localStorage.setItem('crew3d.quality', q); this.applyQuality(); }
-  cycleMode() { this.mode = this.mode === 'tpp' ? 'fpp' : this.mode === 'fpp' ? 'top' : 'tpp'; this.camInit = false; return this.mode; }
+  cycleMode() { this.mode = this.mode === 'tpp' ? 'fpp' : 'tpp'; this.camInit = false; return this.mode; }
   resize() {
     const w = innerWidth, h = innerHeight; this.r.setSize(w, h, false);
     this.cam.aspect = w / h; this.cam.updateProjectionMatrix();
@@ -206,6 +206,14 @@ export class World {
     this.scene.fog.near += (near - this.scene.fog.near) * 0.12; this.scene.fog.far += (far - this.scene.fog.far) * 0.12;
   }
   // ---------- hats / pets ----------
+  setVisual(g, on) {
+    if (!g) return; let r = g.userData.vis;
+    if (on && !r) {
+      r = new THREE.Mesh(new THREE.RingGeometry(0.85, 1.05, 32), new THREE.MeshBasicMaterial({ color: 0x55ff77, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }));
+      r.material.userData.keep = true; r.rotation.x = -Math.PI / 2; r.position.y = 0.06; g.add(r); g.userData.vis = r;
+    } else if (!on && r) { g.remove(r); r.geometry.dispose(); r.material.dispose(); g.userData.vis = null; }
+    if (r) r.scale.setScalar(1 + 0.12 * Math.sin(performance.now() / 120));
+  }
   setShield(g, on) {
     if (!g) return; let s = g.userData.shield;
     if (on && !s) {

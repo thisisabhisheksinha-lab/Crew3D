@@ -43,7 +43,7 @@ Not included yet: door-closing sabotage, cameras/admin table, reconnecting mid-g
 - **Cameras** (Security console) and **Admin table** (see which rooms are occupied).
 - **Rejoin**: reconnect within 90 s after a disconnect and keep your role/tasks (auto on refresh).
 - **Cosmetics**: hats and pets, chosen in the lobby.
-- **Views**: press `C` (or the 👁 button) to cycle 3rd person / 1st person / top view.
+- **Views**: press `C` (or the 👁 button) to switch between 3rd and 1st person.
 - **Settings before creating a room**: player speed, impostor count, max players, public/private.
 - **Public games list**, host kick (IP ban), lobby chat, quick-chat chips in meetings.
 - **All devices**: touch joystick + buttons on phones/tablets, ☰ Menu, graphics quality toggle, fullscreen.

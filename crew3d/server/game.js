@@ -1,6 +1,7 @@
 // Authoritative game logic for Crew3D. One Room instance per lobby code.
 import { CONST } from '../shared/nav.js';
 import { randomBytes } from 'node:crypto';
+import { buildTasks, pickCommon } from './jobs.js';
 
 const MIN_PLAYERS = 3;
 export const DEFAULT_SETTINGS = {
@@ -146,14 +147,13 @@ export class Room {
     const impOrder = order.filter((q) => q.role === 'imp');
     let ideck = [];
     for (const q of impOrder) { if (!ideck.length) ideck = shuffle([...IMP_ROLES]); q.sub = ideck.pop(); }
-    const catalog = this.map.tasks;
+    const common = pickCommon(1);
     ps.forEach((q, i) => {
       const sp = this.spawnPos(i); q.x = sp[0]; q.z = sp[1]; q.alive = true; q.left = false; q.inVent = false; q.ventId = null;
       q.emergencies = this.settings.emergencies; q.vote = undefined; q.hold = null; q.lastPos = Date.now();
       q.killReadyAt = Date.now() + this.settings.killCooldown * 1000;
       q.shieldUntil = 0; q.ventUntil = 0; q.abilityAt = 0; q.budget = 1; q.disguise = null; q.disguiseUntil = 0; q.cloakUntil = 0; q.trackId = null; q.trackUntil = 0; this.refill(q);
-      const pick = shuffle([...catalog]).slice(0, Math.min(this.settings.tasks, catalog.length));
-      q.tasks = pick.map((t) => ({ id: t.id, done: false }));
+      q.tasks = buildTasks(this.map, this.settings.tasks, common); q.visUntil = 0;
     });
     this.bodies = []; this.sab = null; this.sabReadyAt = Date.now() + 20000; this.meeting = null;
     this.openAllDoors(false); for (const d of this.map.doors) this.doorReady.set(d.room, Date.now() + 20000);
@@ -285,7 +285,7 @@ export class Room {
       const ps = [];
       for (const o of this.players.values()) {
         if (!this.canSee(r, o)) continue;
-        ps.push({ id: o.id, x: +o.x.toFixed(2), z: +o.z.toFixed(2), ry: +o.ry.toFixed(2), mv: o.mv ? 1 : 0, al: o.alive ? 1 : 0, v: o.inVent ? 1 : 0, ...(o.shieldUntil > now && (r.id === o.id || !r.alive) ? { sh: 1 } : {}), ...(o.disguise != null && o.disguiseUntil > now ? { as: o.disguise } : {}), ...(o.cloakUntil > now && (r.id === o.id || r.role === 'imp' || !r.alive) ? { cl: 1 } : {}) });
+        ps.push({ id: o.id, x: +o.x.toFixed(2), z: +o.z.toFixed(2), ry: +o.ry.toFixed(2), mv: o.mv ? 1 : 0, al: o.alive ? 1 : 0, v: o.inVent ? 1 : 0, ...(o.visUntil > now ? { vt: 1 } : {}), ...(o.shieldUntil > now && (r.id === o.id || !r.alive) ? { sh: 1 } : {}), ...(o.disguise != null && o.disguiseUntil > now ? { as: o.disguise } : {}), ...(o.cloakUntil > now && (r.id === o.id || r.role === 'imp' || !r.alive) ? { cl: 1 } : {}) });
       }
       const rad = this.visionRadius(r);
       const bodies = this.bodies.filter((b) => !r.alive || (dist(r.x, r.z, b.x, b.z) <= rad && this.nav.losClear(r.x, r.z, b.x, b.z)) || (r.cams && this.camSees(b.x, b.z))).map((b) => ({ id: b.id, x: b.x, z: b.z, c: b.color }));
@@ -300,16 +300,17 @@ export class Room {
   }
 
   // ---------- tasks ----------
-  totalTasks() { let n = 0; for (const p of this.players.values()) if (p.role === 'crew' && !p.left) n += p.tasks.length; return n; }
-  doneTasks() { let n = 0; for (const p of this.players.values()) if (p.role === 'crew' && !p.left) n += p.tasks.filter((t) => t.done).length; return n; }
+  totalTasks() { let n = 0; for (const p of this.players.values()) if (p.role === 'crew' && !p.left) n += p.tasks.reduce((a, t) => a + t.steps.length, 0); return n; }
+  doneTasks() { let n = 0; for (const p of this.players.values()) if (p.role === 'crew' && !p.left) n += p.tasks.reduce((a, t) => a + (t.done ? t.steps.length : t.step), 0); return n; }
+  onVisual(p, on) { if (this.phase === 'play' && p.role === 'crew' && p.alive && !p.left) p.visUntil = on ? Date.now() + 1800 : 0; }
 
   onTask(p, id) {
     if (this.phase !== 'play' || p.left || p.inVent) return;
-    const t = p.tasks.find((q) => q.id === id); if (!t || t.done) return;
     const st = this.stationById.get(id); if (!st) return;
     if (dist(p.x, p.z, st.pos[0], st.pos[1]) > CONST.USE_RANGE + 1.2) return;
-    t.done = true;
-    this.send(p, { t: 'taskok', id });
+    const t = p.tasks.find((q) => !q.done && q.steps[q.step].st === id); if (!t) return;
+    t.step++; if (t.step >= t.steps.length) t.done = true; p.visUntil = 0;
+    this.send(p, { t: 'taskok', uid: t.uid, step: t.step, done: t.done });
     if (p.role === 'crew') this.checkWin();
   }
 

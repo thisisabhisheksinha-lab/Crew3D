@@ -142,3 +142,6 @@ body.cams #hud, body.cams #vignette, body.cams .lobbytoggle { visibility:hidden;
 /* task / end modals: always reachable on short landscape phones */
 .taskcard, #end .card { max-height:94vh; max-height:94dvh; overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; }
 @media (max-height:480px) { .taskcard { padding:10px 14px; } #end .card { padding:12px; } }
+
+#topMask { display:none; position:fixed; inset:0; pointer-events:none; z-index:1; background:radial-gradient(ellipse 34vmax 30vmin at 50% 50%, rgba(0,0,0,0) 55%, rgba(0,0,0,.88) 100%); }
+body.topview #topMask { display:block; }

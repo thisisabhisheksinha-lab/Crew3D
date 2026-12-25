@@ -127,7 +127,7 @@ net.on('joined', (m) => {
 net.on('rejoined', (m) => {
   rejoining = false; $('toast').textContent = ''; $('menu').classList.add('hidden'); $('lobby').classList.add('hidden'); $('hud').classList.remove('hidden');
   S.id = m.id; S.code = m.code; S.hostId = m.hostId; S.settings = m.settings; S.role = m.role; S.sub = m.sub || null; S.uses = m.uses || 0; S.imps = m.impostors; S.alive = m.alive; S.inVent = false;
-  S.me.x = m.x; S.me.z = m.z; S.tasks = m.tasks.map((t) => ({ ...t, info: map.tasks.find((x) => x.id === t.id) }));
+  S.me.x = m.x; S.me.z = m.z; S.tasks = m.tasks.map((t) => ({ ...t }));
   const ids = new Set(m.players.map((p) => p.id));
   for (const id of [...S.players.keys()]) if (!ids.has(id)) removePlayer(id);
   for (const p of m.players) { const q = ensurePlayer(p.id, p); q.al = p.alive; q.seenOnce = false; }
@@ -164,16 +164,16 @@ net.on('tolobby', () => {
 });
 
 net.on('start', (m) => {
-  S.phase = 'play'; S.role = m.role; S.sub = m.sub || null; S.uses = m.uses || 0; S.acd = 0; S.vl = 0; S.imps = m.impostors; S.tasks = m.tasks.map((t) => ({ ...t, info: map.tasks.find((x) => x.id === t.id) }));
+  S.phase = 'play'; S.role = m.role; S.sub = m.sub || null; S.uses = m.uses || 0; S.acd = 0; S.vl = 0; S.imps = m.impostors; S.tasks = m.tasks.map((t) => ({ ...t }));
   S.alive = true; S.inVent = false; S.me.x = m.x; S.me.z = m.z; S.killCd = m.killCooldown * 1000; S.settings = m.settings; S.sab = null; S.hostId = m.hostId;
   S.doorReady = {}; applyDoors([]);
   for (const p of m.players) ensurePlayer(p.id, p);
   for (const p of S.players.values()) { p.al = true; if (p.mesh) world.setGhost(p.mesh, false); refreshTag(p); }
   $('lobby').classList.add('hidden'); $('end').classList.add('hidden'); setHudMode('play');
-  world.setMarkers('task', S.tasks.map((t) => t.info.pos), 0xffd400); world.setMarkers('info', [map.consoles.cams, map.consoles.admin], 0x44ddff); world.camInit = false;
+  world.setMarkers('task', S.tasks.map(taskPos), 0xffd400); world.setMarkers('info', [map.consoles.cams, map.consoles.admin], 0x44ddff); world.camInit = false;
   renderTaskList(); reveal();
 });
-net.on('taskok', (m) => { const t = S.tasks.find((x) => x.id === m.id); if (t) t.done = true; sfx.done(); toast('Task complete ✔'); renderTaskList(); refreshTaskMarkers(); });
+net.on('taskok', (m) => { const t = S.tasks.find((x) => x.uid === m.uid); if (t) { t.step = m.step; t.done = !!m.done; } sfx.done(); toast(m.done ? 'Task complete ✔' : 'Step done — next: ' + (t ? stOf(t).room : '')); renderTaskList(); refreshTaskMarkers(); });
 net.on('dead', () => {
   S.alive = false; sfx.kill(); toast('You were killed!', 3000); flashRed(); world.burst(S.me.x, S.me.z, 0xffffff, 18); setSelfGhost(); closeCams(); closeAdmin();
 });
@@ -249,7 +249,7 @@ function onSnap(m) {
     if (e.id === S.id) { const mp = S.players.get(S.id); if (mp) { mp.as = e.as ?? null; ensurePlayer(S.id); if (S.cloaked !== !!e.cl) { S.cloaked = !!e.cl; if (!S.cloaked) { fadeMesh(mp.mesh, false); } } } world.setShield(S.players.get(S.id) && S.players.get(S.id).mesh, !!e.sh); const wasAlive = S.alive; S.alive = !!e.al; if (wasAlive && !S.alive) setSelfGhost(); S.inVent = !!e.v; continue; }
     const p0 = S.players.get(e.id); if (p0) p0.as = e.as ?? null;
     const p = ensurePlayer(e.id); if (!!p.cloaked !== !!e.cl) { p.cloaked = !!e.cl; fadeMesh(p.mesh, p.cloaked); }
-    p.tx = e.x; p.tz = e.z; p.try = e.ry; p.mv = !!e.mv; p.vent = !!e.v; world.setShield(p.mesh, !!e.sh);
+    p.tx = e.x; p.tz = e.z; p.try = e.ry; p.mv = !!e.mv; p.vent = !!e.v; world.setShield(p.mesh, !!e.sh); world.setVisual(p.mesh, !!e.vt);
     if (p.al !== !!e.al || !p.seenOnce) { p.al = !!e.al; world.setGhost(p.mesh, !p.al); }
     if (!p.seenOnce) { p.mesh.position.set(e.x, 0, e.z); p.seenOnce = true; }
     p.vis = true;
@@ -389,12 +389,15 @@ function setHudMode(mode) {
   }
   $('ghostTag').classList.toggle('hidden', !(play && !S.alive)); $('joy').classList.toggle('hidden', !touch);
 }
+const stOf = (t) => map.tasks.find((x) => x.id === t.steps[Math.min(t.step, t.steps.length - 1)].st);
+function taskPos(t) { return stOf(t).pos; }
 function renderTaskList() {
-  const list = S.tasks.map((t) => `<div class="${t.done ? 'done' : ''}">${t.done ? '✔' : '☐'} ${t.info.name} <small>${t.info.room}</small></div>`).join('');
+  const KIND = { common: 'Common', long: 'Long', short: 'Short' };
+  const list = S.tasks.map((t) => { const n = t.steps.length, cur = stOf(t); return `<div class="${t.done ? 'done' : ''}">${t.done ? '✔' : '☐'} ${esc(t.name)} ${n > 1 ? `<small>(${t.done ? n : t.step}/${n})</small>` : ''} <small>${t.done ? '' : esc(cur.room)} · ${KIND[t.kind] || ''}</small></div>`; }).join('');
   const done = S.tasks.filter((t) => t.done).length;
   $('taskList').innerHTML = `<div><b>${S.role === 'imp' ? 'Fake tasks' : 'Tasks'}</b> <small>${done}/${S.tasks.length} ▾</small></div>${list}`;
 }
-function refreshTaskMarkers() { world.setMarkers('task', S.tasks.filter((t) => !t.done).map((t) => t.info.pos), 0xffd400); }
+function refreshTaskMarkers() { world.setMarkers('task', S.tasks.filter((t) => !t.done).map(taskPos), 0xffd400); }
 function roomAt(x, z) {
   let best = 'Hallway', bd = 1e9; for (const [k, p] of Object.entries(map.rooms)) { const d = dist2(x, z, p[0], p[1]); if (d < bd) { bd = d; best = k; } }
   return bd <= map.roomSpread ? best : 'Hallway';
@@ -403,7 +406,7 @@ function findUsable() {
   const { x, z } = S.me; let best = null;
   const consider = (kind, id, pos, range, extra = {}) => { const d = dist2(x, z, pos[0], pos[1]); if (d <= range && (!best || d < best.d)) best = { kind, id, pos, d, ...extra }; };
   if (S.inVent) return { kind: 'ventexit' };
-  for (const t of S.tasks) if (!t.done) consider('task', t.id, t.info.pos, CONST.USE_RANGE, { t });
+  for (const t of S.tasks) if (!t.done) consider('task', t.uid, taskPos(t), CONST.USE_RANGE, { t });
   if (S.alive && S.sabInfo) for (const [k, pos] of Object.entries(S.sabInfo.stations)) consider('sab', S.sabInfo.kind, pos, CONST.USE_RANGE, { station: k });
   if (S.alive && S.em > 0 && !(S.sab && S.sab.kind !== 'lights') && S.phase === 'play') consider('button', 'button', map.button, CONST.BUTTON_RANGE);
   if (S.alive && S.phase === 'play') { consider('cams', 'cams', map.consoles.cams, CONST.USE_RANGE); consider('admin', 'admin', map.consoles.admin, CONST.USE_RANGE); }
@@ -504,7 +507,7 @@ function drawMap(ctx, w, h, big) {
   const P = (x, z) => mapP(w, h, x, z); ctx.clearRect(0, 0, w, h); ctx.drawImage(mapCanvas, 0, 0, w, h);
   const dot = (pos, col, r, shape) => { const [px, py] = P(pos[0], pos[1]); ctx.fillStyle = col; ctx.beginPath(); if (shape === 'sq') ctx.rect(px - r, py - r, r * 2, r * 2); else ctx.arc(px, py, r, 0, 7); if (shape === 'ring') { ctx.strokeStyle = col; ctx.lineWidth = Math.max(1.5, r * 0.28); ctx.stroke(); } else ctx.fill(); };
   const k = big ? Math.max(1.6, w / 520) : 1;
-  for (const t of S.tasks) if (!t.done) dot(t.info.pos, '#ffd400', 3.5 * k);
+  for (const t of S.tasks) if (!t.done) dot(taskPos(t), '#ffd400', 3.5 * k);
   dot(map.consoles.cams, '#44ddff', 3 * k, 'sq'); dot(map.consoles.admin, '#44ddff', 3 * k, 'sq');
   if (S.sabInfo) for (const p of Object.values(S.sabInfo.stations)) dot(p, '#ff3b3b', 4 * k, 'sq');
   if (canVentNow()) for (const v of map.vents) dot(v.pos, '#ff8a65', 2.2 * k, 'sq');
@@ -579,15 +582,16 @@ function renderLobby(m) {
 let taskPoll = 0;
 function closeTask() {
   if (S.taskCleanup) { try { S.taskCleanup(); } catch {} S.taskCleanup = null; }
-  clearInterval(taskPoll); S.taskOpen = false; S.taskKind = null; $('task').classList.add('hidden'); $('taskBody').innerHTML = '';
+  clearInterval(taskPoll); clearInterval(S.visTimer); if (S.visOn) { net.send({ t: 'visual', on: false }); S.visOn = false; } S.taskOpen = false; S.taskKind = null; $('task').classList.add('hidden'); $('taskBody').innerHTML = '';
 }
-function openTask(title, type, pos, opts, onDone, kind = 'task', station = 'A') {
+function openTask(title, type, pos, opts, onDone, kind = 'task', station = 'A', visual = false) {
   closeTask(); S.taskOpen = true; S.taskKind = kind; $('taskTitle').textContent = title; $('task').classList.remove('hidden');
   const api = {
     sfx, done: () => { closeTask(); onDone(); }, near: () => dist2(S.me.x, S.me.z, pos[0], pos[1]) <= CONST.USE_RANGE + 1,
     hold: (on) => net.send({ t: 'hold', k: 'reactor', s: station, on }), state: () => ({ other: S.sab && (station === 'A' ? S.sab.holdB : S.sab.holdA) }),
   };
   S.taskCleanup = openGame(type, $('taskBody'), api, opts);
+  if (visual) { S.visOn = true; net.send({ t: 'visual', on: true }); S.visTimer = setInterval(() => net.send({ t: 'visual', on: true }), 1000); }
   taskPoll = setInterval(() => { if (!api.near()) { closeTask(); toast('You moved away'); } else if (S.phase !== 'play') closeTask(); }, 250);
 }
 function doUse() {
@@ -597,9 +601,8 @@ function doUse() {
   if (u.kind === 'cams') return net.send({ t: 'cams', on: true });
   if (u.kind === 'admin') return openAdmin();
   if (u.kind === 'task') {
-    const i = u.t.info; const opts = { label: /Fuel/.test(i.name) ? 'fuel' : 'scan' };
-    let type = i.type; if (type === 'download' && /Upload/.test(i.name)) type = 'upload'; if (type === 'hold' && /Scan/.test(i.name)) type = 'scan';
-    return openTask(i.name + ' — ' + i.room, type, i.pos, opts, () => net.send({ t: 'task', id: i.id }));
+    const t = u.t, step = t.steps[t.step], i = stOf(t);
+    return openTask(step.title + ' — ' + i.room, step.type || i.type, i.pos, step.opts || {}, () => net.send({ t: 'task', id: i.id }), 'task', 'A', !!t.visual && S.role === 'crew' && S.alive);
   }
   if (u.kind === 'sab') {
     const kind = u.id;
@@ -754,7 +757,7 @@ function updateMuteBtn() { $('btnMute').textContent = !voice.micOk ? '🎤✕ No
 // =====================================================================================
 // input bindings
 // =====================================================================================
-function cycleView() { const m = world.cycleMode(); $('btnView').textContent = VIEW_LABEL[m]; if (m === 'fpp') world.fppPitch = 0; toast(VIEW_LABEL[m].slice(3), 1200); }
+function cycleView() { const m = world.cycleMode(); $('btnView').textContent = VIEW_LABEL[m]; if (m === 'fpp') world.fppPitch = 0; document.body.classList.toggle('topview', m === 'top'); toast(VIEW_LABEL[m].slice(3), 1200); }
 function bindUi() {
   $('btnCreate').onclick = () => enter('create'); $('btnJoin').onclick = () => enter('join');
   $('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') enter('join'); }); $('name').addEventListener('keydown', (e) => { if (e.key === 'Enter') enter($('code').value ? 'join' : 'create'); });
@@ -808,11 +811,11 @@ function bindUi() {
     else if (world.mode === 'tpp') world.pitch = Math.max(0.45, Math.min(1.3, world.pitch + dy * 0.004));
   });
   cv.addEventListener('pointerup', () => { drag = null; }); cv.addEventListener('pointercancel', () => { drag = null; });
-  cv.addEventListener('wheel', (e) => { e.preventDefault(); const s = Math.sign(e.deltaY); if (world.mode === 'top') world.topDist = Math.max(12, Math.min(56, world.topDist + s * 3)); else world.dist = Math.max(5, Math.min(15, world.dist + s * 0.8)); }, { passive: false });
+  cv.addEventListener('wheel', (e) => { e.preventDefault(); const s = Math.sign(e.deltaY); if (world.mode === 'top') world.topDist = Math.max(7, Math.min(13, world.topDist + s * 1)); else world.dist = Math.max(5, Math.min(15, world.dist + s * 0.8)); }, { passive: false });
   // pinch zoom (touch)
   const pts = new Map(); let pinch = 0;
   cv.addEventListener('pointerdown', (e) => { pts.set(e.pointerId, e); }); cv.addEventListener('pointerup', (e) => { pts.delete(e.pointerId); pinch = 0; });
-  cv.addEventListener('pointermove', (e) => { if (!pts.has(e.pointerId)) return; pts.set(e.pointerId, e); if (pts.size === 2) { const [a, b] = [...pts.values()]; const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); if (pinch) { const k = pinch / d; if (world.mode === 'top') world.topDist = Math.max(12, Math.min(56, world.topDist * k)); else world.dist = Math.max(5, Math.min(15, world.dist * k)); } pinch = d; } });
+  cv.addEventListener('pointermove', (e) => { if (!pts.has(e.pointerId)) return; pts.set(e.pointerId, e); if (pts.size === 2) { const [a, b] = [...pts.values()]; const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); if (pinch) { const k = pinch / d; if (world.mode === 'top') world.topDist = Math.max(7, Math.min(13, world.topDist * k)); else world.dist = Math.max(5, Math.min(15, world.dist * k)); } pinch = d; } });
 
   // virtual joystick
   const joy = $('joy'), knob = $('joyKnob'); let jid = null;

@@ -61,12 +61,22 @@ assert(!sn.ps.find((o) => o.id === crew[0].id), 'far player should be hidden');
 console.log('ok  fog of war hides distant players');
 
 // ---- tasks ----
-const c1 = crew[1]; const t0 = c1.tasks[0]; const st = room.stationById.get(t0.id);
+const c1 = crew[1]; const t0 = c1.tasks.find((t) => t.steps.length === 1); const sid = t0.steps[0].st; const st = room.stationById.get(sid);
 c1.x = st.pos[0] + 8; c1.z = st.pos[1];
-room.onTask(c1, t0.id); assert(!t0.done, 'task out of range must fail');
-c1.x = st.pos[0]; c1.z = st.pos[1]; room.onTask(c1, t0.id); assert(t0.done, 'task in range ok');
+room.onTask(c1, sid); assert(!t0.done, 'task out of range must fail');
+c1.x = st.pos[0]; c1.z = st.pos[1]; room.onTask(c1, sid); assert(t0.done, 'task in range ok');
 assert(has(c1, 'taskok'));
-console.log('ok  task range validation');
+// multi-step jobs: steps must be done in order, at the right station; progress counts steps
+{ const jc = room.players.get(c1.id); const multi = c1.tasks.find((t) => t.steps.length > 1);
+  if (multi) { const s1 = room.stationById.get(multi.steps[1].st), s0 = room.stationById.get(multi.steps[0].st); const before = room.doneTasks();
+    if (s1.id !== s0.id) { c1.x = s1.pos[0]; c1.z = s1.pos[1]; room.onTask(c1, s1.id); assert.equal(multi.step, 0, 'later step cannot be skipped to'); }
+    c1.x = s0.pos[0]; c1.z = s0.pos[1]; room.onTask(c1, s0.id); assert(multi.step >= 1 && room.doneTasks() === before + 1, 'step counts toward progress'); } }
+// every player: 1 common + long + short; all stations exist; common is identical for all
+for (const p of ps) { assert(p.tasks.every((t) => t.steps.every((s) => room.stationById.has(s.st)))); assert.equal(p.tasks.filter((t) => t.kind === 'common').length, 1); assert.equal(p.tasks.filter((t) => t.kind === 'long').length, 1); }
+assert.equal(new Set(ps.map((p) => p.tasks.find((t) => t.kind === 'common').id)).size, 1, 'common task same for everyone');
+// visual tasks: crew only, shows in snapshots for observers
+{ const v = crew[2], o = crew[3]; v.x = o.x = 0; v.z = o.z = 0; room.onVisual(imps[0], true); assert(!(imps[0].visUntil > Date.now()), 'impostor cannot fake visuals'); room.onVisual(v, true); room.snapshot(); assert(last(o, 'snap').ps.find((e) => e.id === v.id)?.vt === 1, 'visual flag seen'); room.onVisual(v, false); }
+console.log('ok  task range validation + multi-step jobs');
 
 // ---- kill ----
 const imp = imps[0], victim = crew[2];
@@ -109,7 +119,7 @@ ps = mk(4); room.start(ps[0]);
 // ---- crew win by tasks ----
 ps = mk(4); room.start(ps[0]);
 {
-  for (const p of ps.filter((q) => q.role === 'crew')) for (const t of p.tasks) { const s = room.stationById.get(t.id); p.x = s.pos[0]; p.z = s.pos[1]; room.onTask(p, t.id); }
+  for (const p of ps.filter((q) => q.role === 'crew')) for (const t of p.tasks) for (let k = 0; k < t.steps.length; k++) { const s = room.stationById.get(t.steps[k].st); p.x = s.pos[0]; p.z = s.pos[1]; room.onTask(p, s.id); }
   assert.equal(room.phase, 'ended'); assert.equal(last(ps[0], 'end').winner, 'crew');
   console.log('ok  crew win by finishing all tasks');
 }

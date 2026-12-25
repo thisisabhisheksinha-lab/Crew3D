@@ -237,9 +237,67 @@ function o2(root, api) {
   return () => {};
 }
 
+// ---------- chart course: tap the waypoints in order ----------
+function chart(root, api) {
+  const say = msgLine(root); say('Tap the waypoints 1 → 5 to plot the course');
+  const box = h('<div style="position:relative;height:250px;margin:8px 0;background:radial-gradient(#10224a,#060b1a);border:2px solid #2a3a5f;border-radius:12px;overflow:hidden"></div>'); root.appendChild(box);
+  const pts = []; for (let i = 0; i < 5; i++) { let p, tries = 0; do { p = [rnd(8, 88), rnd(10, 82)]; } while (tries++ < 50 && pts.some((q) => Math.hypot(q[0] - p[0], (q[1] - p[1]) * 1.4) < 22)); pts.push(p); }
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('viewBox', '0 0 100 100'); svg.setAttribute('preserveAspectRatio', 'none'); svg.style.cssText = 'position:absolute;inset:0;width:100%;height:100%'; box.appendChild(svg);
+  let next = 0;
+  pts.forEach((p, i) => {
+    const b = h(`<button style="position:absolute;left:${p[0]}%;top:${p[1]}%;transform:translate(-50%,-50%);width:44px;height:44px;border-radius:50%;font-size:18px;font-weight:700;background:#16305f;border:2px solid #7fb0ff;color:#fff">${i + 1}</button>`);
+    b.onclick = () => {
+      if (i !== next) { api.sfx.wrong(); say('Wrong order — start from ' + (next + 1)); return; }
+      api.sfx.click(); b.style.background = '#2e9e57'; b.disabled = true;
+      if (next > 0) { const l = document.createElementNS('http://www.w3.org/2000/svg', 'line'); l.setAttribute('x1', pts[next - 1][0]); l.setAttribute('y1', pts[next - 1][1]); l.setAttribute('x2', p[0]); l.setAttribute('y2', p[1]); l.setAttribute('stroke', '#6dff9c'); l.setAttribute('stroke-width', '1.2'); svg.appendChild(l); }
+      next++; if (next >= pts.length) { say('Course locked in!'); setTimeout(() => api.done(), 350); }
+    };
+    box.appendChild(b);
+  });
+  return () => {};
+}
+
+// ---------- calibrate distributor: stop each needle inside the green zone ----------
+function distributor(root, api) {
+  const say = msgLine(root); say('Press STOP when the needle is in the green zone');
+  const rows = []; let cur = 0, raf = 0, last = performance.now();
+  for (let i = 0; i < 3; i++) {
+    const zone = rnd(0.15, 0.7), w = 0.14, speed = rnd(0.7, 1.1) + i * 0.15;
+    const row = h(`<div style="position:relative;height:34px;margin:10px 0;background:#0c1428;border:2px solid #2a3a5f;border-radius:8px;opacity:${i ? 0.45 : 1}"><i style="position:absolute;left:${zone * 100}%;width:${w * 100}%;top:0;bottom:0;background:#2e9e57aa"></i><b style="position:absolute;top:-2px;bottom:-2px;width:6px;background:#ffd400;left:0"></b></div>`);
+    root.appendChild(row); rows.push({ row, needle: row.querySelector('b'), zone, w, speed, x: 0, dir: 1, ok: false });
+  }
+  const btn = h('<button class="tbtn">STOP</button>'); root.appendChild(btn);
+  btn.onclick = () => {
+    const r = rows[cur]; if (!r) return;
+    if (r.x >= r.zone && r.x <= r.zone + r.w) { r.ok = true; r.needle.style.background = '#6dff9c'; api.sfx.click(); cur++; if (cur < 3) rows[cur].row.style.opacity = 1; else { say('Calibrated!'); setTimeout(() => api.done(), 350); } }
+    else { api.sfx.wrong(); say('Missed — try again'); rows.forEach((q) => { q.ok = false; q.needle.style.background = '#ffd400'; }); cur = 0; rows.forEach((q, i) => (q.row.style.opacity = i ? 0.45 : 1)); }
+  };
+  const loop = (now) => {
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    rows.forEach((r, i) => { if (r.ok) return; if (i > cur) return; r.x += r.dir * r.speed * dt; if (r.x > 1) { r.x = 1; r.dir = -1; } if (r.x < 0) { r.x = 0; r.dir = 1; } r.needle.style.left = `calc(${r.x * 100}% - 3px)`; });
+    raf = requestAnimationFrame(loop);
+  };
+  raf = requestAnimationFrame(loop);
+  return () => cancelAnimationFrame(raf);
+}
+
+// ---------- divert power: pick the right breaker in Electrical ----------
+function divert(root, api, opts) {
+  const target = opts.target || 'Weapons';
+  const say = msgLine(root); say('Route power to ' + target + '. Flip the right breaker.');
+  const names = ['Weapons', 'Navigation', 'O2', 'Shields', 'Communications', 'Security', 'Upper Engine', 'Lower Engine'];
+  const grid = h('<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px"></div>'); root.appendChild(grid);
+  for (const n of names) {
+    const b = h(`<button style="height:48px;font-size:15px">⚡ ${n}</button>`);
+    b.onclick = () => { if (n === target) { api.sfx.click(); b.style.background = '#2e9e57'; say('Power diverted! Now accept it in ' + target + '.'); setTimeout(() => api.done(), 450); } else { api.sfx.wrong(); say('That is ' + n + '. You need ' + target + '.'); } };
+    grid.appendChild(b);
+  }
+  return () => {};
+}
+
 const GAMES = {
   download: (r, a) => download(r, a, 'Download'), upload: (r, a) => download(r, a, 'Upload'),
   hold: (r, a, o) => hold(r, a, o.label || 'fuel', 4), scan: (r, a) => hold(r, a, 'scan', 5),
-  wires, swipe, align, asteroids, steering, filter, shields, manifolds, sample, lever, lights, reactor, o2,
+  wires, swipe, align, chart, distributor, divert, asteroids, steering, filter, shields, manifolds, sample, lever, lights, reactor, o2,
 };
 export function openGame(type, root, api, opts = {}) { root.innerHTML = ''; return (GAMES[type] || GAMES.download)(root, api, opts); }

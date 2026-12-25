@@ -100,6 +100,7 @@ wss.on('connection', (ws, req) => {
       case 'start': room.start(me); break;
       case 'again': room.playAgain(me); break;
       case 'task': room.onTask(me, m.id); break;
+      case 'visual': room.onVisual(me, !!m.on); break;
       case 'kill': room.onKill(me, m.target); break;
       case 'report': room.onReport(me); break;
       case 'button': room.onButton(me); break;
