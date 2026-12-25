@@ -303,10 +303,10 @@ function DISC_MS() { return 95000; }
   // shapeshifter: others see the copied identity, ends by itself, cooldown, ends at meeting
   ps = mkRoom({ impostors: 1, shapeshifters: 1 }, 5); adv(21000);
   { const ss = ps.find((p) => p.sub === 'shapeshifter'), tgt = ps.find((p) => p.role === 'crew'), obs = ps.find((p) => p.role === 'crew' && p !== tgt);
-    ss.x = tgt.x + 1; ss.z = tgt.z; obs.x = ss.x + 1; obs.z = ss.z; ps.forEach((q) => { if (q !== ss && q !== obs) { q.x = ss.x; q.z = ss.z; } }); room.onAbility(ss, null); room.snapshot();
-    assert(ss.disguise != null && ss.disguise !== ss.id); assert.equal(last(obs, 'snap').ps.find((o) => o.id === ss.id).as, ss.disguise, 'observer sees the disguise'); assert.equal(last(ss, 'snap').ps.find((o) => o.id === ss.id).as, ss.disguise);
+    ss.x = tgt.x + 1; ss.z = tgt.z; obs.x = ss.x + 1; obs.z = ss.z; ps.forEach((q) => { if (q !== ss && q !== obs) { q.x = ss.x; q.z = ss.z; } }); room.onAbility(ss, null); assert(last(ss, 'shiftpick').list.length === 4 && ss.disguise == null, 'dialog list sent'); room.onAbility(ss, 99999); assert(ss.disguise == null, 'bad target ignored'); room.onAbility(ss, tgt.id); room.snapshot();
+    assert.equal(ss.disguise, tgt.id); assert.equal(last(obs, 'snap').ps.find((o) => o.id === ss.id).as, ss.disguise, 'observer sees the disguise'); assert.equal(last(ss, 'snap').ps.find((o) => o.id === ss.id).as, ss.disguise);
     adv(26000); room.snapshot(); assert(last(obs, 'snap').ps.find((o) => o.id === ss.id).as === undefined, 'disguise expires');
-    room.onAbility(ss, null); assert(ss.disguise == null, 'cooldown after disguise'); }
+    room.onAbility(ss, tgt.id); assert(ss.disguise == null, 'cooldown after disguise'); }
   // phantom: invisible to crew and visible to impostors/ghosts; kill breaks it
   ps = mkRoom({ impostors: 1, phantoms: 1 }, 5); adv(21000);
   { const ph = ps.find((p) => p.sub === 'phantom'), cr = ps.filter((p) => p.role === 'crew'); cr.forEach((c) => { c.x = ph.x + 1; c.z = ph.z; });

@@ -30,7 +30,7 @@
     <button id="btnBrowse" class="ghost wide">Browse public games</button>
     <div id="publicList"></div>
     <p id="menuErr" class="err"></p>
-    <p class="tiny">3 to 12 players · works on phones, tablets and computers · voice chat needs microphone permission · <a href="#" id="howto">How to play</a> · <span id="ver">v3.3</span></p>
+    <p class="tiny">3 to 12 players · works on phones, tablets and computers · voice chat needs microphone permission · <a href="#" id="howto">How to play</a> · <span id="ver">v3.4</span></p>
   </div>
 </div>
 
@@ -99,6 +99,8 @@
 
 <div id="camsView" class="hidden"><div class="camgrid"><div class="camcell"><b></b></div><div class="camcell"><b></b></div><div class="camcell"><b></b></div><div class="camcell"><b></b></div></div><button id="camsClose" class="big">Close cameras</button></div>
 
+<div id="shiftPick" class="modal hidden"><div class="card"><h2>Shapeshift into…</h2><p class="tmsg">Choose whose appearance to copy for 25 seconds.</p><div id="shiftList"></div><button class="ghost" id="shiftCancel">Cancel</button></div></div>
+
 <div id="adminView" class="modal hidden"><div class="mapwrap"><h2>Admin table</h2><canvas id="adminCanvas"></canvas><div id="adminMsg" class="tmsg"></div><button class="ghost" id="adminClose">Close ✕</button></div></div>
 
 <!-- TASK MODAL -->
@@ -135,7 +137,7 @@
   <p><b>Crew</b>: do your tasks (yellow markers). If all tasks get done, the crew wins. Find and vote out the impostors. Use the <b>cameras</b> (Security) and <b>Admin table</b> to track people.</p>
   <p><b>Impostors</b>: kill crew, sabotage, close doors, use vents. Win by outnumbering the crew or letting a sabotage run out.</p>
   <p><b>Special crew roles</b> (every crewmate gets one at random at the start of each game): <b>Engineer</b> uses vents (2 times a round). <b>Scientist</b> scans where everyone is (Q). <b>Detective</b> examines a body to learn when it died and who was near (Q). <b>Guardian angel</b> (after dying) shields a living player from one kill (Q). <b>Tracker</b> follows a player on the map for 25 seconds (Q). <b>Noisemaker</b> sends a distress signal to everyone if killed.</p>
-  <p><b>Impostor roles</b>: <b>Shapeshifter</b> copies a crewmate's look for 25 seconds (Q). <b>Phantom</b> turns invisible for 8 seconds (Q). <b>Cleaner</b> removes a body (Q).</p>
+  <p><b>Impostor roles</b>: <b>Shapeshifter</b> opens a list so you choose whose look to copy for 25 seconds (Q). <b>Phantom</b> turns invisible for 8 seconds (Q). <b>Cleaner</b> removes a body (Q).</p>
   <p><b>Computer</b>: WASD / arrows move · drag mouse or [ ] turn camera · wheel zoom · E use · R report · F kill · V vent · T sabotage · C change view (3rd / 1st person / top) · M mute · Tab map.</p>
   <p><b>Phone / tablet</b>: left stick moves, drag the right side to look around, tap the mini-map for the full map with room names.</p>
   <p><b>Voice</b>: you hear people near you while playing, everyone alive in meetings, and ghosts only hear ghosts.</p>

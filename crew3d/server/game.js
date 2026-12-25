@@ -445,14 +445,17 @@ export class Room {
     return rooms;
   }
 
-  impAbility(p, now) {
+  impAbility(p, now, targetId) {
     if (!p.alive || p.inVent) return;
     if (now < p.abilityAt) return;
     if (p.sub === 'shapeshifter') {
       if (p.disguise != null && p.disguiseUntil > now) return;
-      let best = null, bd = 6;
-      for (const q of this.players.values()) { if (q.id === p.id || !q.alive || q.left || q.role === 'imp') continue; const d = dist(p.x, p.z, q.x, q.z); if (d < bd) { bd = d; best = q; } }
-      if (!best) return this.send(p, { t: 'toast', msg: 'Stand near a crewmate to copy their look.' });
+      const cand = [...this.players.values()].filter((q) => q.id !== p.id && q.alive && !q.left);
+      const best = targetId != null ? cand.find((q) => q.id === targetId) : null;
+      if (!best) {
+        if (!cand.length) return this.send(p, { t: 'toast', msg: 'Nobody to copy.' });
+        return this.send(p, { t: 'shiftpick', list: cand.map((q) => ({ id: q.id, name: q.name, color: q.color })) });
+      }
       p.disguise = best.id; p.disguiseUntil = now + SHIFT_TIME; p.abilityAt = now + SHIFT_TIME + SHIFT_CD;
       this.send(p, { t: 'toast', msg: 'You look like ' + best.name + ' for 25 seconds.' });
     } else if (p.sub === 'phantom') {
@@ -469,7 +472,7 @@ export class Room {
   onAbility(p, targetId) {
     if (this.phase !== 'play' || p.left || !p.sub) return;
     const now = Date.now();
-    if (p.role === 'imp') return this.impAbility(p, now);
+    if (p.role === 'imp') return this.impAbility(p, now, targetId);
     if (p.sub === 'tracker') {
       if (!p.alive || p.inVent) return;
       if (p.uses <= 0) return this.send(p, { t: 'toast', msg: 'No tracking left this round.' });

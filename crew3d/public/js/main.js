@@ -24,7 +24,7 @@ const ROLE_INFO = {
   detective: ['DETECTIVE', '#ffe066', 'Stand next to a body and press EXAMINE (Q) to learn when they died and who was nearby.'],
   tracker: ['TRACKER', '#6fe0ff', 'Press TRACK (Q) near someone you can see to follow their position on the map for 25 seconds. 2 times each round.'],
   noisemaker: ['NOISEMAKER', '#ffd0f0', 'If you are killed, everyone gets a distress signal showing where it happened.'],
-  shapeshifter: ['SHAPESHIFTER', '#ff4d4d', 'Impostor. Press SHIFT (Q) near a crewmate to look exactly like them for 25 seconds.'],
+  shapeshifter: ['SHAPESHIFTER', '#ff4d4d', 'Impostor. Press SHIFT (Q), then pick any living player from the list to look exactly like them for 25 seconds.'],
   phantom: ['PHANTOM', '#ff4d4d', 'Impostor. Press VANISH (Q) to turn invisible to the crew for 8 seconds. Attacking breaks it.'],
   cleaner: ['CLEANER', '#ff4d4d', 'Impostor. Press CLEAN (Q) next to a body to remove it before anyone reports it.'],
 };
@@ -203,6 +203,19 @@ net.on('admin', (m) => {
 });
 net.on('uses', (m) => { S.uses = m.uses; });
 net.on('alert', (m) => { (S.alerts ||= []).push({ x: m.x, z: m.z, until: Date.now() + m.ms }); toast('📢 Distress signal from ' + roomAt(m.x, m.z) + '!', 4000); sfx.kill(); });
+function closeShift() { $('shiftPick').classList.add('hidden'); }
+net.on('shiftpick', (m) => {
+  if (S.phase !== 'play') return;
+  const box = $('shiftList'); box.innerHTML = '';
+  (m.list || []).forEach((q) => {
+    const b = document.createElement('button'); b.className = 'ghost shiftopt';
+    const sw = document.createElement('i'); sw.style.cssText = 'display:inline-block;width:16px;height:16px;border-radius:50%;margin-right:8px;vertical-align:middle;background:' + CONST.COLORS[q.color][1];
+    b.appendChild(sw); b.appendChild(document.createTextNode(q.name));
+    b.onclick = () => { closeShift(); net.send({ t: 'ability', target: q.id }); };
+    box.appendChild(b);
+  });
+  $('shiftPick').classList.remove('hidden');
+});
 net.on('toast', (m) => toast(m.msg, 2600));
 net.on('blocked', () => toast('Kill blocked — they had a shield!', 3000));
 net.on('saved', (m) => toast(m.by ? 'Your shield saved someone!' : 'A guardian angel shield saved your life!', 3500));
@@ -596,6 +609,7 @@ function doUse() {
   }
 }
 function doAbility() {
+  if (!$('shiftPick').classList.contains('hidden')) return;
   if (S.phase !== 'play' || S.taskOpen || !S.sub) return;
   if (ABILITY_SUBS.includes(S.sub)) { sfx.click(); net.send({ t: 'ability' }); }
 }
@@ -766,6 +780,7 @@ function bindUi() {
   $('taskClose').onclick = closeTask; $('sabClose').onclick = () => $('sabMenu').classList.add('hidden');
   $('taskList').onclick = () => $('taskList').classList.toggle('collapsed');
   $('sabMenu').querySelectorAll('button[data-k]').forEach((b) => { b.onclick = () => { net.send({ t: 'sabotage', kind: b.dataset.k }); $('sabMenu').classList.add('hidden'); }; });
+  $('shiftCancel').onclick = closeShift;
   $('aUse').onclick = doUse; $('aKill').onclick = doKill; $('aReport').onclick = doReport; $('aVent').onclick = doVent; $('aAbility').onclick = doAbility; $('aSabotage').onclick = doSabotage;
   $('btnSkip').onclick = () => { if (S.meeting && S.meeting.sub === 'vote' && S.alive && S.myVote === undefined) { S.myVote = S.sel == null ? 'skip' : S.sel; net.send({ t: 'vote', target: S.myVote }); renderMeeting(); } };
   $('chatForm').onsubmit = (e) => { e.preventDefault(); const v = $('chatInput').value.trim(); if (v) net.send({ t: 'chat', text: v }); $('chatInput').value = ''; };
@@ -774,7 +789,7 @@ function bindUi() {
     if ((e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT' || e.ctrlKey || e.metaKey || e.altKey) return;
     const k = /^Key[A-Z]$/.test(e.code) ? e.code[3].toLowerCase() : e.key.toLowerCase();
     if (k === 'tab') { e.preventDefault(); if (S.phase === 'play') toggleMap(); return; }
-    if (k === 'escape') { closeTask(); closeCams(); closeAdmin(); $('sabMenu').classList.add('hidden'); toggleMap(false); return; }
+    if (k === 'escape') { closeShift(); closeTask(); closeCams(); closeAdmin(); $('sabMenu').classList.add('hidden'); toggleMap(false); return; }
     if ('wasd'.includes(k) || k.startsWith('arrow')) { S.keys.add(k); e.preventDefault(); return; }
     if (k === 'e' || k === ' ') { e.preventDefault(); doUse(); } else if (k === 'r') doReport(); else if (k === 'f') doKill(); else if (k === 'v') doVent(); else if (k === 'q') doAbility();
     else if (k === 't') doSabotage(); else if (k === 'c') cycleView(); else if (k === 'm') { voice.setMuted(!voice.muted); updateMuteBtn(); }

@@ -65,3 +65,6 @@ Run the rules test with `node test/sim.mjs`.
 ## v3.3
 - Every crewmate and impostor now gets a random role (dealt like cards).
 - Fixed the Admin area: the walkable grid now excludes the thick wall ring around Admin (players could stand and teleport inside a wall there). The Admin vent, Upload Data, Empty Chute and one O2 sabotage panel moved to the nearest open floor.
+
+## v3.4
+- Shapeshifter: pressing SHIFT (Q) opens a dialog listing every living player; pick whose appearance to copy (25 s).
