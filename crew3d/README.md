@@ -89,3 +89,6 @@ Run the rules test with `node test/sim.mjs`.
 ## v4.3
 - Comms sabotage: crew lose task list/markers, cameras and admin until someone fixes the panel in Communications (tune 3 dials).
 - Spectating: dead players press B or tap Spectate to follow a living player; moving cancels.
+
+## v4.4
+- Practice mode: menu button "Practice solo (with bots)". Pick Crewmate / Impostor / Random; 4 wandering bots, hints on screen, the game never ends, bots vote skip in meetings. No voice in practice.

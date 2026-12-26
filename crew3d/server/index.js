@@ -86,9 +86,11 @@ wss.on('connection', (ws, req) => {
         const res = r.addPlayer(ws, m.name, ip);
         if (res.error) { if (m.t === 'create') rooms.delete(r.code); return err(res.error); }
         room = r; me = res.p;
-        const peers = room.list.filter((q) => q.id !== me.id).map((q) => q.id);
+        if (m.t === 'create' && m.practice) { r.setupPractice(m.practice); }
+        const peers = m.t === 'create' && m.practice ? [] : room.list.filter((q) => q.id !== me.id && !q.bot).map((q) => q.id);
         ws.send(JSON.stringify({ t: 'joined', id: me.id, code: room.code, token: me.token, peers, x: me.x, z: me.z }));
         room.broadcast(room.lobbyMsg());
+        if (m.t === 'create' && m.practice) { r.settings.tasks = Math.min(r.settings.tasks, 6); r.start(me); }
       }
       return;
     }

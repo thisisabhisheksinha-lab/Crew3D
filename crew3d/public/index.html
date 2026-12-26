@@ -27,6 +27,7 @@
     <input id="name" maxlength="12" placeholder="Your name" autocomplete="off">
     <details id="preSettings"><summary>⚙ Game settings (before you create)</summary><div id="preGrid" class="settings"></div></details>
     <button id="btnCreate" class="big">Create game</button>
+    <button id="btnPractice" class="ghost wide">🎓 Practice solo (with bots)</button>
     <div class="or">or join with a code</div>
     <div class="row"><input id="code" maxlength="4" placeholder="CODE" autocomplete="off"><button id="btnJoin">Join</button></div>
     <button id="btnBrowse" class="ghost wide">Browse public games</button>
@@ -34,7 +35,7 @@
     <p id="menuErr" class="err"></p>
     <div id="prefs"><label>🎤 Voice volume <input id="volVoice" type="range" min="0" max="100"></label><label>🔊 Sound volume <input id="volSfx" type="range" min="0" max="100"></label></div>
     <p id="stats" class="tiny"></p>
-    <p class="tiny">3 to 12 players · works on phones, tablets and computers · voice chat needs microphone permission · <a href="#" id="howto">How to play</a> · <span id="ver">v4.3</span></p>
+    <p class="tiny">3 to 12 players · works on phones, tablets and computers · voice chat needs microphone permission · <a href="#" id="howto">How to play</a> · <span id="ver">v4.4</span></p>
   </div>
 </div>
 
@@ -86,11 +87,14 @@
   </div>
   <div id="joy" class="hidden"><div id="joyKnob"></div></div>
   <button id="specBtn" class="hidden">👁 Spectate<small>B</small></button>
+  <div id="hint" class="hidden"></div>
   <div id="ghostTag" class="hidden">YOU ARE A GHOST — finish your tasks to help the crew</div>
   <div id="redFlash"></div>
 </div>
 
 <div id="ventMenu" class="hidden"></div>
+<div id="practiceMenu" class="modal hidden"><div class="card"><h2>Practice mode</h2><p class="tmsg">Play alone with wandering bots. The game never ends, so take your time.</p><button data-r="crew">🧑‍🚀 Play as Crewmate</button><button data-r="imp">🔪 Play as Impostor</button><button data-r="random">🎲 Random role</button><button id="practiceCancel" class="ghost">Cancel</button></div></div>
+
 <div id="sabMenu" class="modal hidden"><div class="card">
   <h2>Sabotage</h2>
   <button data-k="lights">💡 Lights<small>Crew can barely see</small></button>

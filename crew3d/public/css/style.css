@@ -168,3 +168,5 @@ body.topview #topMask { display:block; }
 
 #specBtn { position:absolute; right:14px; bottom:120px; z-index:12; padding:10px 14px; border-radius:12px; background:rgba(20,30,60,.85); color:#fff; border:2px solid #7fb0ff; font-size:14px; pointer-events:auto; } #specBtn small { display:block; font-size:10px; opacity:.7; } #specBtn.hidden { display:none; }
 #specName { position:absolute; top:64px; left:50%; transform:translateX(-50%); background:rgba(0,0,0,.65); padding:5px 14px; border-radius:20px; font-size:14px; pointer-events:none; z-index:12; }
+
+#hint { position:absolute; top:100px; left:50%; transform:translateX(-50%); max-width:min(92vw,560px); background:rgba(20,60,40,.88); border:2px solid #3ddc84; color:#fff; padding:8px 16px; border-radius:12px; font-size:14px; text-align:center; z-index:12; pointer-events:none; } #hint.hidden { display:none; }

@@ -69,6 +69,32 @@ export class Room {
   speed() { return CONST.BASE_SPEED * this.settings.speed; }
   aliveList() { return this.list.filter((p) => p.alive && !p.left); }
 
+  // ---------- practice mode (solo with bots) ----------
+  setupPractice(want) {
+    this.practice = true; this.practiceRole = ['crew', 'imp'].includes(want) ? want : 'random';
+    this.settings.public = false; this.settings.maxPlayers = 12;
+    const names = ['Bot Sky', 'Bot Pine', 'Bot Rust', 'Bot Moss'];
+    for (const nm of names) {
+      const stub = { readyState: 3, send() {}, close() {}, bot: true };
+      const r = this.addPlayer(stub, nm, null); if (r.p) { r.p.bot = true; r.p.tgt = null; r.p.stuckAt = 0; r.p.hat = (Math.random() * 3) | 0; }
+    }
+  }
+  botTick(now, dt) {
+    const pts = [...Object.values(this.map.rooms), ...this.map.tasks.map((t) => t.pos)];
+    for (const p of this.players.values()) {
+      if (!p.bot || !p.alive || p.left) continue;
+      if (p.waitUntil && now < p.waitUntil) { p.mv = false; continue; }
+      if (!p.tgt || Math.hypot(p.tgt[0] - p.x, p.tgt[1] - p.z) < 1.2 || now - p.tgtAt > 9000) {
+        p.tgt = this.nav.nearestWalkable ? this.nav.nearestWalkable(...pts[(Math.random() * pts.length) | 0]) : pts[(Math.random() * pts.length) | 0]; p.tgtAt = now;
+        if (Math.random() < 0.4) p.waitUntil = now + 1500 + Math.random() * 3500; p.lastX = p.x; p.lastZ = p.z; p.stuckAt = now; continue;
+      }
+      const dx = p.tgt[0] - p.x, dz = p.tgt[1] - p.z, l = Math.hypot(dx, dz) || 1, step = this.speed() * 0.8 * dt;
+      const [nx, nz] = this.nav.move(p.x, p.z, (dx / l) * step, (dz / l) * step);
+      p.mv = Math.hypot(nx - p.x, nz - p.z) > step * 0.3; p.x = nx; p.z = nz; p.ry = Math.atan2(dx, dz);
+      if (now - p.stuckAt > 1500) { if (Math.hypot(p.x - p.lastX, p.z - p.lastZ) < 0.8) p.tgt = null; p.lastX = p.x; p.lastZ = p.z; p.stuckAt = now; }
+    }
+  }
+
   // ---------- lobby ----------
   addPlayer(ws, name, ip) {
     if (ip && this.banned.has(ip)) return { error: 'You were removed from this room by the host.' };
@@ -143,6 +169,10 @@ export class Room {
     order.forEach((q, i) => { q.role = i < nImp ? 'imp' : 'crew'; q.sub = null; });
     // Random roles: every crewmate gets a crew role and every impostor gets an impostor role.
     // Roles are dealt like cards (no repeats until the whole set has been used).
+    if (this.practice && this.practiceRole !== 'random' && p.role !== this.practiceRole) {
+      const o = order.find((q) => q.bot && q.role === this.practiceRole);
+      if (o) { [p.role, o.role] = [o.role, p.role]; }
+    }
     const crewOrder = order.filter((q) => q.role === 'crew');
     let deck = [];
     for (const q of crewOrder) { if (!deck.length) deck = shuffle([...CREW_ROLES]); q.sub = deck.pop(); }
@@ -601,6 +631,7 @@ export class Room {
   // ---------- win conditions ----------
   checkWin() {
     if (this.phase === 'ended' || this.phase === 'lobby') return false;
+    if (this.practice) return false;
     const crewAlive = this.list.filter((p) => p.alive && p.role === 'crew' && !p.left).length;
     const impAlive = this.list.filter((p) => p.alive && p.role === 'imp' && !p.left).length;
     const total = this.totalTasks();
@@ -619,7 +650,9 @@ export class Room {
 
   // ---------- tick ----------
   tick() {
-    const now = Date.now();
+    const now = Date.now(); const dtb = Math.min(0.2, (now - (this.lastBotT || now)) / 1000); this.lastBotT = now;
+    if (this.practice && this.phase === 'play') this.botTick(now, dtb);
+    if (this.practice && this.phase === 'meeting' && this.meeting && this.meeting.sub === 'vote') for (const q of this.players.values()) if (q.bot && q.alive && q.vote === undefined && Math.random() < 0.05) this.onVote(q, 'skip');
     for (const p of this.players.values()) if (p.discAt && !p.ws && !p.left && now - p.discAt > DISC_GRACE) this.forceLeave(p);
     if (!this.list.some((q) => q.ws && !q.left)) { if (!this.emptySince) this.emptySince = now; else if (now - this.emptySince > 120000) { this.players.clear(); this.onEmpty && this.onEmpty(this); return; } } else this.emptySince = 0;
     if (this.doorUntil.size) { let ch = false; for (const [id, t] of this.doorUntil) if (now >= t) { this.nav.setDoor(this.doorsById.get(id).rect, false); this.doorUntil.delete(id); ch = true; } if (ch) this.broadcast({ t: 'doors', closed: [...this.doorUntil.keys()] }); }

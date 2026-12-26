@@ -90,18 +90,32 @@ function buildPreSettings() {
     + `<label>Confirm ejects<input data-k="confirmEjects" type="checkbox" ${v.confirmEjects ? 'checked' : ''}></label><label>Public room (listed)<input data-k="public" type="checkbox" ${v.public ? 'checked' : ''}></label>`;
 }
 let entering = false;
-async function enter(mode) {
-  if (entering) return; entering = true; try { await enter2(mode); } finally { entering = false; }
+function enterPractice(role) {
+  const name = $('name').value.trim(); if (!name) { $('menuErr').textContent = 'Please type a name first.'; return; }
+  S.practice = true; enter('create', role);
 }
-async function enter2(mode) {
+const HINTS = {
+  crew: ['You are a CREWMATE. Walk with WASD (or the joystick) to a yellow marker and press USE (E).', 'Finish tasks to fill the green bar. Some tasks have several steps in different rooms.', 'Press REPORT (R) next to a body. Press the red button in the Cafeteria for an emergency meeting.', 'Tab opens the big map. C switches 3rd/1st person. The bots are harmless dummies.'],
+  imp: ['You are the IMPOSTOR. Walk up to a bot and press KILL (F) when the cooldown is ready.', 'Press VENT (V) on a floor grate to travel between vents. Press SABOTAGE (T) for lights, comms, reactor, O₂ and doors.', 'Use your role ability with Q. Report-free kills are risky: a bot can find the body!', 'Your task list is fake. Tab opens the big map. The game never ends in practice.'],
+};
+let hintI = 0, hintT = 0;
+function updateHint(now) {
+  const el = $('hint'); if (!S.practice || S.phase !== 'play') { el.classList.add('hidden'); return; }
+  if (now - hintT > 10) { hintT = now; hintI++; }
+  const list = HINTS[S.role === 'imp' ? 'imp' : 'crew']; el.textContent = '🎓 ' + list[hintI % list.length]; el.classList.remove('hidden');
+}
+async function enter(mode, practiceRole) {
+  if (entering) return; entering = true; try { await enter2(mode, practiceRole); } finally { entering = false; }
+}
+async function enter2(mode, practiceRole) {
   const name = $('name').value.trim(); if (!name) { $('menuErr').textContent = 'Please type a name first.'; return; }
   const code = $('code').value.trim().toUpperCase();
   if (mode === 'join' && code.length !== 4) { $('menuErr').textContent = 'Enter the 4-letter room code.'; return; }
   localStorage.setItem('crew3d.name', name); $('menuErr').textContent = 'Connecting…';
   sfx.init(); S.joinName = name;
   try { await net.connect(); } catch (e) { $('menuErr').textContent = e.message; return; }
-  net.send({ t: mode, name, code, settings: mode === 'create' ? readPreSettings() : undefined });
-  voice.start().then((ok) => { if (!ok) toast('Microphone unavailable — you can still hear others', 3500); updateMuteBtn(); });
+  net.send({ t: mode, name, code, practice: practiceRole, settings: mode === 'create' ? readPreSettings() : undefined });
+  if (!practiceRole) voice.start().then((ok) => { if (!ok) toast('Microphone unavailable — you can still hear others', 3500); updateMuteBtn(); });
 }
 let rejoining = false;
 async function attemptRejoin() {
@@ -378,7 +392,7 @@ function loop() {
     world.cam.position.set(c[0] + Math.sin(a) * 26, 17, c[1] + Math.cos(a) * 26); world.cam.lookAt(c[0], 0, c[1]); world.setVision(0);
   } else {
     updateLocal(dt, clockT); updateRemotes(dt, clockT);
-    updateSpecName();
+    updateSpecName(); updateHint(clockT);
     { const sp = specTarget(); if (sp) world.updateCamera(sp.mesh.position.x, sp.mesh.position.z, dt); else world.updateCamera(S.me.x, S.me.z, dt); }
     world.setVision(S.phase === 'play' && S.alive ? S.vr : 0);
     if (S.phase === 'play' || S.phase === 'lobby') updateHud(dt);
@@ -802,7 +816,10 @@ function updateMuteBtn() { $('btnMute').textContent = !voice.micOk ? '🎤✕ No
 // =====================================================================================
 function cycleView() { const m = world.cycleMode(); $('btnView').textContent = VIEW_LABEL[m]; if (m === 'fpp') world.fppPitch = 0; document.body.classList.toggle('topview', m === 'top'); toast(VIEW_LABEL[m].slice(3), 1200); }
 function bindUi() {
-  $('btnCreate').onclick = () => enter('create'); $('btnJoin').onclick = () => enter('join');
+  $('btnPractice').onclick = () => { if (!$('name').value.trim()) { $('menuErr').textContent = 'Please type a name first.'; return; } $('practiceMenu').classList.remove('hidden'); };
+  $('practiceCancel').onclick = () => $('practiceMenu').classList.add('hidden');
+  $('practiceMenu').querySelectorAll('button[data-r]').forEach((b) => (b.onclick = () => { $('practiceMenu').classList.add('hidden'); enterPractice(b.dataset.r); }));
+  $('btnCreate').onclick = () => { S.practice = false; enter('create'); }; $('btnJoin').onclick = () => enter('join');
   $('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') enter('join'); }); $('name').addEventListener('keydown', (e) => { if (e.key === 'Enter') enter($('code').value ? 'join' : 'create'); });
   $('btnBrowse').onclick = async () => {
     $('publicList').innerHTML = '<div class="tiny">Looking…</div>';

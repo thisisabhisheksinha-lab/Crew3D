@@ -344,4 +344,23 @@ function DISC_MS() { return 95000; }
     nm.x = imp.x + 0.8; nm.z = imp.z; imp.killReadyAt = 0; room.onKill(imp, nm.id); assert(ps.every((p) => has(p, 'alert')), 'noisemaker alert reaches everyone'); }
   console.log('ok  more roles (shapeshifter, phantom, cleaner, tracker, noisemaker)');
 }
+// ---- practice mode: human + bots, forced role, never ends, bots wander and vote ----
+for (const want of ['imp', 'crew']) {
+  for (let rep = 0; rep < 5; rep++) {
+    room = new Room('PRAC', nav, map, () => {}); const h = room.addPlayer(fakeWs(), 'Me').p; room.setupPractice(want);
+    room.start(h); assert.equal(room.phase, 'play'); assert.equal(h.role, want, 'forced role'); assert.equal(room.list.filter((q) => q.role === 'imp').length, 1);
+    assert(room.list.filter((q) => q.bot).length === 4);
+  }
+}
+{
+  room = new Room('PRAC', nav, map, () => {}); const h = room.addPlayer(fakeWs(), 'Me').p; room.setupPractice('imp'); room.start(h);
+  const bots = room.list.filter((q) => q.bot); const p0 = bots.map((b) => [b.x, b.z]); adv(6000);
+  assert(bots.some((b, i) => Math.hypot(b.x - p0[i][0], b.z - p0[i][1]) > 0.5), 'bots wander');
+  for (const b of bots) { assert(room.nav.walkable(b.x, b.z), 'bot on walkable floor'); }
+  for (const b of bots) { h.x = b.x + 0.8; h.z = b.z; h.killReadyAt = 0; room.onKill(h, b.id); }
+  assert(room.phase !== 'ended' && room.list.filter((q) => q.bot && !q.alive).length >= 3, 'practice never ends');
+  const dead = room.bodies[0]; h.x = dead.x; h.z = dead.z; room.onReport(h); assert.equal(room.phase, 'meeting');
+  adv(120000); assert.equal(room.phase, 'play', 'meeting resolves with bots voting');
+}
+console.log('ok  practice mode');
 console.log('\nALL RULE TESTS PASSED');
