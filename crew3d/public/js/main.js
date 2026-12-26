@@ -188,14 +188,15 @@ net.on('vent', (m) => {
 });
 net.on('sab', (m) => {
   S.sabInfo = { kind: m.kind, stations: m.stations };
-  slam('SABOTAGE: ' + ({ lights: 'LIGHTS OUT', reactor: 'REACTOR MELTDOWN', o2: 'OXYGEN DEPLETED' }[m.kind] || m.kind.toUpperCase()), '#e65100', 1700);
+  slam('SABOTAGE: ' + ({ lights: 'LIGHTS OUT', comms: 'COMMS DOWN', reactor: 'REACTOR MELTDOWN', o2: 'OXYGEN DEPLETED' }[m.kind] || m.kind.toUpperCase()), '#e65100', 1700);
   world.setMarkers('sab', Object.values(m.stations), 0xff3b3b);
   if (m.kind === 'lights') { sfx.startSiren(1800); toast('Lights are out! Fix them in Electrical', 3500); }
+  else if (m.kind === 'comms') { sfx.startSiren(1800); toast('Communications are down! Fix them in Communications', 3500); refreshTaskMarkers(); renderTaskList(); }
   else { sfx.startSiren(0); $('redFlash').classList.add('on'); toast(m.kind === 'reactor' ? 'REACTOR MELTDOWN!' : 'O₂ DEPLETED!', 3500); world.shake = 0.3; }
 });
 net.on('sabend', () => {
   S.sabInfo = null; S.sab = null; world.setMarkers('sab', [], 0); sfx.stopSiren(); $('redFlash').classList.remove('on'); $('sabBanner').classList.add('hidden');
-  toast('Sabotage fixed', 2500); sfx.good(); if (S.taskOpen && S.taskKind === 'sab') closeTask();
+  toast('Sabotage fixed', 2500); refreshTaskMarkers(); renderTaskList(); sfx.good(); if (S.taskOpen && S.taskKind === 'sab') closeTask();
 });
 net.on('doors', (m) => { applyDoors(m.closed || [], true); });
 net.on('camson', (m) => { document.body.classList.add('cams'); S.camsOn = true; S.camsList = m.cams; $('camsView').classList.remove('hidden'); document.querySelectorAll('.camcell b').forEach((b, i) => { b.textContent = m.cams[i] ? m.cams[i].name : ''; }); sfx.click(); });
@@ -293,7 +294,17 @@ function refreshTag(p) {
   p.tag = world.makeNameTag(L.name, imp ? '#ff5b5b' : '#ffffff'); p.mesh.add(p.tag);
 }
 function removePlayer(id) { const p = S.players.get(id); if (!p) return; if (p.mesh) { world.scene.remove(p.mesh); world.disposeTree(p.mesh); } if (p.petMesh) { world.scene.remove(p.petMesh); world.disposeTree(p.petMesh); } S.players.delete(id); }
-function setSelfGhost() { const me = S.players.get(S.id); if (me && me.mesh) world.setGhost(me.mesh, true); $('ghostTag').classList.remove('hidden'); }
+// ---------- spectating (ghosts) ----------
+function specList() { return [...S.players.values()].filter((p) => p.id !== S.id && p.al && !p.left && p.mesh).map((p) => p.id); }
+function cycleSpectate() {
+  if (S.alive || S.phase !== 'play') { S.spec = null; return; }
+  const l = specList(); if (!l.length) { S.spec = null; return; }
+  const i = S.spec == null ? -1 : l.indexOf(S.spec); const n = i + 1;
+  S.spec = n >= l.length ? null : l[n]; if (S.spec != null) toast('Watching ' + (S.players.get(S.spec)?.name || ''), 1200);
+}
+function specTarget() { if (S.spec == null || S.alive || S.phase !== 'play') return null; const p = S.players.get(S.spec); if (!p || !p.al || p.left || !p.mesh) { S.spec = null; return null; } return p; }
+function updateSpecName() { const sp = specTarget(); let el = $('specName'); if (sp) { if (!el) { el = document.createElement('div'); el.id = 'specName'; $('hud').appendChild(el); } if (el.textContent !== '👁 ' + sp.name) el.textContent = '👁 ' + sp.name; } else if (el) el.remove(); }
+function setSelfGhost() { $('specBtn').classList.remove('hidden'); const me = S.players.get(S.id); if (me && me.mesh) world.setGhost(me.mesh, true); $('ghostTag').classList.remove('hidden'); }
 function updatePet(p, x, z, ry, t, show, dt) {
   const pm = p.petMesh; if (!pm) return; pm.visible = show && p.al;
   if (!pm.visible) return; const bx = x - Math.sin(ry) * 0.85 + Math.cos(ry) * 0.45, bz = z - Math.cos(ry) * 0.85 - Math.sin(ry) * 0.45;
@@ -318,6 +329,7 @@ function updateLocal(dt, now) {
   const me = S.players.get(S.id); let moving = false; const fpp = world.mode === 'fpp';
   if (canMove()) {
     const [ix, iy] = inputDir();
+    if ((ix || iy) && S.spec != null) S.spec = null;
     if (ix || iy) {
       const sy = Math.sin(world.yaw), cy = Math.cos(world.yaw);
       let dx = (-sy * iy + cy * ix), dz = (-cy * iy - sy * ix); const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
@@ -366,7 +378,8 @@ function loop() {
     world.cam.position.set(c[0] + Math.sin(a) * 26, 17, c[1] + Math.cos(a) * 26); world.cam.lookAt(c[0], 0, c[1]); world.setVision(0);
   } else {
     updateLocal(dt, clockT); updateRemotes(dt, clockT);
-    world.updateCamera(S.me.x, S.me.z, dt);
+    updateSpecName();
+    { const sp = specTarget(); if (sp) world.updateCamera(sp.mesh.position.x, sp.mesh.position.z, dt); else world.updateCamera(S.me.x, S.me.z, dt); }
     world.setVision(S.phase === 'play' && S.alive ? S.vr : 0);
     if (S.phase === 'play' || S.phase === 'lobby') updateHud(dt);
   }
@@ -392,17 +405,20 @@ function setHudMode(mode) {
     if (id === 'aAbility') hide = hide || !ABILITY_SUBS.includes(S.sub);
     $(id).classList.toggle('hidden', hide);
   }
-  $('ghostTag').classList.toggle('hidden', !(play && !S.alive)); $('joy').classList.toggle('hidden', !touch);
+  $('ghostTag').classList.toggle('hidden', !(play && !S.alive)); $('specBtn').classList.toggle('hidden', !(play && !S.alive));  $('joy').classList.toggle('hidden', !touch);
 }
 const stOf = (t) => map.tasks.find((x) => x.id === t.steps[Math.min(t.step, t.steps.length - 1)].st);
 function taskPos(t) { return stOf(t).pos; }
 function renderTaskList() {
+  if (commsDown()) { $('taskList').innerHTML = '<div><b>📡 COMMS DOWN</b></div><div><small>Tasks unavailable until Communications is fixed</small></div>'; return; }
   const KIND = { common: 'Common', long: 'Long', short: 'Short' };
   const list = S.tasks.map((t) => { const n = t.steps.length, cur = stOf(t); return `<div class="${t.done ? 'done' : ''}">${t.done ? '✔' : '☐'} ${esc(t.name)} ${n > 1 ? `<small>(${t.done ? n : t.step}/${n})</small>` : ''} <small>${t.done ? '' : esc(cur.room)} · ${KIND[t.kind] || ''}</small></div>`; }).join('');
   const done = S.tasks.filter((t) => t.done).length;
   $('taskList').innerHTML = `<div><b>${S.role === 'imp' ? 'Fake tasks' : 'Tasks'}</b> <small>${done}/${S.tasks.length} ▾</small></div>${list}`;
 }
-function refreshTaskMarkers() { world.setMarkers('task', S.tasks.filter((t) => !t.done).map(taskPos), 0xffd400); }
+const commsDown = () => S.sabInfo && S.sabInfo.kind === 'comms' && S.role !== 'imp';
+const critSab = (k) => k === 'reactor' || k === 'o2';
+function refreshTaskMarkers() { world.setMarkers('task', commsDown() ? [] : S.tasks.filter((t) => !t.done).map(taskPos), 0xffd400); }
 function roomAt(x, z) {
   let best = 'Hallway', bd = 1e9; for (const [k, p] of Object.entries(map.rooms)) { const d = dist2(x, z, p[0], p[1]); if (d < bd) { bd = d; best = k; } }
   return bd <= map.roomSpread ? best : 'Hallway';
@@ -413,7 +429,7 @@ function findUsable() {
   if (S.inVent) return { kind: 'ventexit' };
   for (const t of S.tasks) if (!t.done) consider('task', t.uid, taskPos(t), CONST.USE_RANGE, { t });
   if (S.alive && S.sabInfo) for (const [k, pos] of Object.entries(S.sabInfo.stations)) consider('sab', S.sabInfo.kind, pos, CONST.USE_RANGE, { station: k });
-  if (S.alive && S.em > 0 && !(S.sab && S.sab.kind !== 'lights') && S.phase === 'play') consider('button', 'button', map.button, CONST.BUTTON_RANGE);
+  if (S.alive && S.em > 0 && !(S.sab && critSab(S.sab.kind)) && S.phase === 'play') consider('button', 'button', map.button, CONST.BUTTON_RANGE);
   if (S.alive && S.phase === 'play') { consider('cams', 'cams', map.consoles.cams, CONST.USE_RANGE); consider('admin', 'admin', map.consoles.admin, CONST.USE_RANGE); }
   return best;
 }
@@ -464,15 +480,15 @@ function updateHud() {
     const canSab = S.alive; $('aSabotage').classList.toggle('off', !canSab);
     $('aSabotage').firstChild.textContent = S.sab ? 'DOORS' : S.sabCd > 0 ? 'SABOTAGE' : 'SABOTAGE';
   }
-  if (S.sab && S.sab.kind !== 'lights') {
+  if (S.sab && critSab(S.sab.kind)) {
     const s = Math.ceil(S.sab.left / 1000); const name = S.sab.kind === 'reactor' ? 'REACTOR MELTDOWN' : 'O₂ DEPLETED';
     $('sabBanner').classList.remove('hidden'); $('sabBanner').innerHTML = `${name} — ${s}s<br><small>${S.sab.kind === 'reactor' ? 'Two players must hold both panels' : 'Enter the codes at both panels'}</small>`;
-  } else if (S.sab) { $('sabBanner').classList.remove('hidden'); $('sabBanner').innerHTML = 'LIGHTS SABOTAGED<br><small>Fix the switch panel in Electrical</small>'; }
+  } else if (S.sab) { $('sabBanner').classList.remove('hidden'); $('sabBanner').innerHTML = S.sab.kind === 'comms' ? 'COMMS SABOTAGED<br><small>Fix the panel in Communications</small>' : 'LIGHTS SABOTAGED<br><small>Fix the switch panel in Electrical</small>'; }
   else $('sabBanner').classList.add('hidden');
 }
 let toastTimer = 0;
 function toast(t, ms = 2000) { const el = $('toast'); el.textContent = t; clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.textContent = ''; }, ms); }
-function flashRed() { const el = $('redFlash'); el.classList.add('on'); setTimeout(() => { if (!S.sab || S.sab.kind === 'lights') el.classList.remove('on'); }, 900); }
+function flashRed() { const el = $('redFlash'); el.classList.add('on'); setTimeout(() => { if (!S.sab || !critSab(S.sab.kind)) el.classList.remove('on'); }, 900); }
 
 // ---------- small animations ----------
 function slam(text, color, ms = 1900) {
@@ -627,6 +643,7 @@ function doUse() {
   if (u.kind === 'sab') {
     const kind = u.id;
     if (kind === 'lights') return openTask('Fix Lights', 'lights', u.pos, {}, () => net.send({ t: 'fix', k: 'lights', s: 'A' }), 'sab', 'A');
+    if (kind === 'comms') return openTask('Fix Comms', 'comms', u.pos, {}, () => net.send({ t: 'fix', k: 'comms', s: 'A' }), 'sab', 'A');
     if (kind === 'reactor') return openTask('Stabilize Reactor', 'reactor', u.pos, {}, () => {}, 'sab', u.station);
     if (kind === 'o2') return openTask('Restore Oxygen', 'o2', u.pos, {}, () => net.send({ t: 'fix', k: 'o2', s: u.station }), 'sab', u.station);
   }
@@ -814,6 +831,7 @@ function bindUi() {
   $('taskList').onclick = () => $('taskList').classList.toggle('collapsed');
   $('sabMenu').querySelectorAll('button[data-k]').forEach((b) => { b.onclick = () => { net.send({ t: 'sabotage', kind: b.dataset.k }); $('sabMenu').classList.add('hidden'); }; });
   $('shiftCancel').onclick = closeShift;
+  $('specBtn').onclick = cycleSpectate;
   $('aUse').onclick = doUse; $('aKill').onclick = doKill; $('aReport').onclick = doReport; $('aVent').onclick = doVent; $('aAbility').onclick = doAbility; $('aSabotage').onclick = doSabotage;
   $('btnSkip').onclick = () => { if (S.meeting && S.meeting.sub === 'vote' && S.alive && S.myVote === undefined) { S.myVote = S.sel == null ? 'skip' : S.sel; net.send({ t: 'vote', target: S.myVote }); renderMeeting(); } };
   $('chatForm').onsubmit = (e) => { e.preventDefault(); const v = $('chatInput').value.trim(); if (v) net.send({ t: 'chat', text: v }); $('chatInput').value = ''; };
@@ -825,7 +843,7 @@ function bindUi() {
     if (k === 'escape') { closeShift(); closeTask(); closeCams(); closeAdmin(); $('sabMenu').classList.add('hidden'); toggleMap(false); return; }
     if ('wasd'.includes(k) || k.startsWith('arrow')) { S.keys.add(k); e.preventDefault(); return; }
     if (k === 'e' || k === ' ') { e.preventDefault(); doUse(); } else if (k === 'r') doReport(); else if (k === 'f') doKill(); else if (k === 'v') doVent(); else if (k === 'q') doAbility();
-    else if (k === 't') doSabotage(); else if (k === 'c') cycleView(); else if (k === 'm') { voice.setMuted(!voice.muted); updateMuteBtn(); }
+    else if (k === 't') doSabotage(); else if (k === 'c') cycleView(); else if (k === 'b') cycleSpectate(); else if (k === 'm') { voice.setMuted(!voice.muted); updateMuteBtn(); }
     else if (k === '[') world.yaw -= 0.25; else if (k === ']') world.yaw += 0.25;
   });
   addEventListener('keyup', (e) => S.keys.delete(/^Key[A-Z]$/.test(e.code) ? e.code[3].toLowerCase() : e.key.toLowerCase())); addEventListener('blur', () => S.keys.clear());

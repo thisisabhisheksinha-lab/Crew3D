@@ -85,3 +85,7 @@ Run the rules test with `node test/sim.mjs`.
 
 ## v4.1
 - More real tasks: Start Reactor (memory pattern, long), Buy Beverage, Reboot Wifi, Clean Vent.
+
+## v4.3
+- Comms sabotage: crew lose task list/markers, cameras and admin until someone fixes the panel in Communications (tune 3 dials).
+- Spectating: dead players press B or tap Spectate to follow a living player; moving cancels.

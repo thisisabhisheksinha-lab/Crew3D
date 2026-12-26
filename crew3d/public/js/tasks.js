@@ -352,9 +352,26 @@ function cleanvent(root, api) {
   return () => {};
 }
 
+// ---------- fix comms: tune three dials to the signal ----------
+function comms(root, api) {
+  const say = msgLine(root); say('Tune each dial into the green band');
+  const rows = []; let fired = false, raf = 0;
+  for (let i = 0; i < 3; i++) {
+    const target = rnd(10, 80), w = 12;
+    const wrap = h(`<div style="margin:12px 0"><div style="position:relative;height:14px;border-radius:7px;background:#0c1428;border:2px solid #2a3a5f"><i style="position:absolute;left:${target}%;width:${w}%;top:0;bottom:0;background:#2e9e57aa"></i></div><input type="range" min="0" max="100" value="${rnd(0, 100) | 0}" style="width:100%"></div>`);
+    root.appendChild(wrap); rows.push({ inp: wrap.querySelector('input'), target, w });
+  }
+  const check = () => {
+    if (fired) return;
+    if (rows.every((r) => { const v = +r.inp.value; return v >= r.target && v <= r.target + r.w; })) { fired = true; api.sfx.good(); say('Signal restored!'); setTimeout(() => api.done(), 350); }
+  };
+  rows.forEach((r) => r.inp.addEventListener('input', check));
+  return () => {};
+}
+
 const GAMES = {
   download: (r, a) => download(r, a, 'Download'), upload: (r, a) => download(r, a, 'Upload'),
   hold: (r, a, o) => hold(r, a, o.label || 'fuel', 4), scan: (r, a) => hold(r, a, 'scan', 5),
-  wires, swipe, align, chart, distributor, divert, simon, beverage, wifi, cleanvent, asteroids, steering, filter, shields, manifolds, sample, lever, lights, reactor, o2,
+  wires, swipe, align, chart, distributor, divert, simon, comms, beverage, wifi, cleanvent, asteroids, steering, filter, shields, manifolds, sample, lever, lights, reactor, o2,
 };
 export function openGame(type, root, api, opts = {}) { root.innerHTML = ''; return (GAMES[type] || GAMES.download)(root, api, opts); }

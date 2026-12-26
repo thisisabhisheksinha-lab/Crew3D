@@ -34,7 +34,7 @@
     <p id="menuErr" class="err"></p>
     <div id="prefs"><label>🎤 Voice volume <input id="volVoice" type="range" min="0" max="100"></label><label>🔊 Sound volume <input id="volSfx" type="range" min="0" max="100"></label></div>
     <p id="stats" class="tiny"></p>
-    <p class="tiny">3 to 12 players · works on phones, tablets and computers · voice chat needs microphone permission · <a href="#" id="howto">How to play</a> · <span id="ver">v4.1</span></p>
+    <p class="tiny">3 to 12 players · works on phones, tablets and computers · voice chat needs microphone permission · <a href="#" id="howto">How to play</a> · <span id="ver">v4.3</span></p>
   </div>
 </div>
 
@@ -85,6 +85,7 @@
     <button id="aUse" class="act">USE<small>E</small></button>
   </div>
   <div id="joy" class="hidden"><div id="joyKnob"></div></div>
+  <button id="specBtn" class="hidden">👁 Spectate<small>B</small></button>
   <div id="ghostTag" class="hidden">YOU ARE A GHOST — finish your tasks to help the crew</div>
   <div id="redFlash"></div>
 </div>
@@ -94,6 +95,7 @@
   <h2>Sabotage</h2>
   <button data-k="lights">💡 Lights<small>Crew can barely see</small></button>
   <button data-k="reactor">☢ Reactor meltdown<small>Two crew must hold both panels</small></button>
+  <button data-k="comms">📡 Comms<small>Crew lose tasks, cameras and admin</small></button>
   <button data-k="o2">💨 O₂ depletion<small>Two codes must be entered</small></button>
   <h3>Close doors</h3><div id="doorBtns"></div>
   <button id="sabClose" class="ghost">Cancel</button>

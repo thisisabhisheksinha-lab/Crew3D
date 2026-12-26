@@ -373,14 +373,15 @@ export class Room {
   onSabotage(p, kind) {
     if (this.phase !== 'play' || p.role !== 'imp' || !p.alive) return;
     if (this.sab || Date.now() < this.sabReadyAt) return;
-    if (!['lights', 'reactor', 'o2'].includes(kind)) return;
-    if (kind === 'lights') this.sab = { kind, until: 0 };
+    if (!['lights', 'reactor', 'o2', 'comms'].includes(kind)) return;
+    if (kind === 'lights' || kind === 'comms') this.sab = { kind, until: 0 };
     else this.sab = { kind, until: Date.now() + SAB_CRIT_TIME, ok: { A: false, B: false }, holds: {} };
     this.broadcast({ t: 'sab', kind, stations: this.stationsFor(kind) });
   }
   stationsFor(kind) {
     const s = this.map.sab;
     if (kind === 'lights') return { A: s.lights };
+    if (kind === 'comms') return { A: s.comms };
     if (kind === 'reactor') return { A: s.reactorA, B: s.reactorB };
     if (kind === 'o2') return { A: s.o2A, B: s.o2B };
     return {};
@@ -399,7 +400,7 @@ export class Room {
     s = s === 'B' ? 'B' : 'A';
     const st = this.stationsFor(k)[s]; if (!st) return;
     if (dist(p.x, p.z, st[0], st[1]) > CONST.USE_RANGE + 1.2) return;
-    if (k === 'lights') return this.endSab(p.id);
+    if (k === 'lights' || k === 'comms') return this.endSab(p.id);
     if (k === 'o2') { this.sab.ok[s] = true; if (this.sab.ok.A && this.sab.ok.B) this.endSab(p.id); }
   }
   onHold(p, k, s, on) {
@@ -432,6 +433,7 @@ export class Room {
   onCams(p, on) {
     if (!on) { p.cams = false; return; }
     if (this.phase !== 'play' || !p.alive || p.inVent) return;
+    if (this.sab && this.sab.kind === 'comms') return this.send(p, { t: 'toast', msg: 'Comms are down — cameras offline.' });
     const c = this.map.consoles.cams; if (dist(p.x, p.z, c[0], c[1]) > CONST.USE_RANGE + 1.5) return;
     p.cams = true; this.send(p, { t: 'camson', cams: this.map.cams.map((q) => ({ id: q.id, name: q.name, pos: q.pos })) });
   }
@@ -521,7 +523,7 @@ export class Room {
   }
   onButton(p) {
     if (this.phase !== 'play' || !p.alive || p.inVent || p.emergencies <= 0) return;
-    if (this.sab && this.sab.kind !== 'lights') return;
+    if (this.sab && (this.sab.kind === 'reactor' || this.sab.kind === 'o2')) return;
     if (dist(p.x, p.z, this.map.button[0], this.map.button[1]) > CONST.BUTTON_RANGE + 1) return;
     p.emergencies--;
     this.startMeeting(p, null);

@@ -134,7 +134,13 @@ ps = mk(5); room.start(ps[0]);
   // crew vision shrinks
   assert.equal(room.visionRadius(cr), 3.6); assert(room.visionRadius(im) > 10);
   cr.x = map.sab.lights[0]; cr.z = map.sab.lights[1]; room.onFix(cr, 'lights', 'A'); assert(!room.sab);
-  console.log('ok  lights sabotage + fix');
+  adv(40_000);
+  room.onSabotage(im, 'comms'); assert.equal(room.sab.kind, 'comms'); assert(map.sab.comms, 'comms station exists');
+  cr.x = map.consoles.cams[0]; cr.z = map.consoles.cams[1]; room.onCams(cr, true); assert(!cr.cams, 'cameras offline during comms sabotage');
+  cr.x = map.consoles.admin[0]; cr.z = map.consoles.admin[1]; room.onAdmin(cr); assert(last(cr, 'admin').off === true, 'admin offline');
+  cr.x = 0; cr.z = 0; room.onFix(cr, 'comms', 'A'); assert(room.sab, 'cannot fix from afar');
+  cr.x = map.sab.comms[0]; cr.z = map.sab.comms[1]; room.onFix(cr, 'comms', 'A'); assert(!room.sab, 'comms fixed');
+  console.log('ok  lights + comms sabotage + fix');
   adv(31_000);
   room.onSabotage(im, 'reactor'); assert.equal(room.sab.kind, 'reactor');
   const [a, b] = [ps.filter((p) => p.role === 'crew')[0], ps.filter((p) => p.role === 'crew')[1]];
