@@ -199,7 +199,7 @@ export class World {
 
   // ---------- camera / fog ----------
   updateCamera(tx, tz, dt) {
-    const [wx, wy, wz] = this.toWorld(tx, tz); tx = wx; tz = wz;
+    const [wx, wy, wz] = this.toWorld(tx, tz); this.zBase = this.deck ? tz - wz : 0; tx = wx; tz = wz;
     const target = new THREE.Vector3(tx, wy + 0.7, tz);
     let want;
     if (this.mode === 'fpp') {
@@ -208,9 +208,16 @@ export class World {
       this.cam.lookAt(tx - Math.sin(this.yaw) * cp, wy + 0.85 + Math.sin(this.fppPitch), tz - Math.cos(this.yaw) * cp);
       this.camPos.copy(this.cam.position); this.camInit = true; this.applyShake(dt); return;
     }
-    const pitch = this.mode === 'top' ? 1.5 : this.pitch, dist = this.mode === 'top' ? this.topDist : this.dist;
+    // inside a roofed room the camera drops under the ceiling and is pulled in so it never goes through walls
+    const ind = this.indoor || 0; let pitch = ind ? 0.42 : this.pitch; let dist = ind ? Math.min(this.dist, 4.6) : this.dist;
+    if (ind && this.camBlock) {
+      const base = this.zBase || 0, d0 = dist; let k = 1;
+      for (; k > 0.3; k -= 0.07) { const hx = tx + Math.sin(this.yaw) * Math.cos(pitch) * d0 * k, hz = tz + Math.cos(this.yaw) * Math.cos(pitch) * d0 * k; if (!this.camBlock(tx, tz + base, hx, hz + base)) break; }
+      dist = Math.max(2.0, d0 * Math.max(k, 0.3)); if (dist < 3.8) pitch = 0.42 + (3.8 - dist) / 1.8 * 0.55;   // squeezed against a wall: look down from higher up
+    }
+    this.effDist = dist;
     const off = new THREE.Vector3(Math.sin(this.yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(this.yaw) * Math.cos(pitch)).multiplyScalar(dist);
-    want = target.clone().add(off);
+    want = target.clone().add(off); if (ind) want.y = Math.min(want.y, wy + ind - 0.3);
     if (!this.camInit) { this.camPos.copy(want); this.camInit = true; }
     this.camPos.lerp(want, 1 - Math.exp(-14 * dt));
     this.cam.position.copy(this.camPos); this.cam.lookAt(target); this.applyShake(dt);
@@ -218,7 +225,7 @@ export class World {
   applyShake(dt) {
     if (this.shake > 0.001) { this.cam.position.x += (Math.random() - 0.5) * this.shake; this.cam.position.y += (Math.random() - 0.5) * this.shake; this.shake *= Math.exp(-5 * dt); }
   }
-  viewDist() { return this.mode === 'fpp' ? 0.5 : this.mode === 'top' ? this.topDist : this.dist; }
+  viewDist() { return this.mode === 'fpp' ? 0.5 : (this.effDist || this.dist); }
   setVision(vr) {
     // vr = 0 -> unlimited (ghost / lobby)
     if (!vr) { this.scene.fog.near = 500; this.scene.fog.far = 1000; return; }
@@ -307,6 +314,7 @@ export class World {
 
   // ---------- security camera feeds ----------
   renderCams(rects, cams) {
+    if (this.ship) this.ship.setRoofsVisible(false);
     const keepL = this.activeLvl, keepLobby = this.lobbyView; const r = this.r, fog = this.scene.fog, n = fog.near, f = fog.far; fog.near = 1e4; fog.far = 2e4;
     const H = r.domElement.clientHeight; r.setScissorTest(true); r.autoClear = true;
     r.setClearColor(0x000000, 1); r.setViewport(0, 0, r.domElement.clientWidth, H); r.setScissor(0, 0, r.domElement.clientWidth, H); r.clear();
@@ -318,7 +326,7 @@ export class World {
       this.feedCam.position.set(wx, wy + 9.5, wz + 4.5); this.feedCam.lookAt(wx, wy, wz);
       const y = H - rc.bottom; r.setViewport(rc.left, y, rc.width, rc.height); r.setScissor(rc.left, y, rc.width, rc.height); r.render(this.scene, this.feedCam);
     });
-    r.setScissorTest(false); r.setViewport(0, 0, r.domElement.clientWidth, H); fog.near = n; fog.far = f; if (this.ship) this.setActive(keepL, keepLobby);
+    r.setScissorTest(false); r.setViewport(0, 0, r.domElement.clientWidth, H); fog.near = n; fog.far = f; if (this.ship) { this.setActive(keepL, keepLobby); this.ship.setRoofsVisible(true); }
   }
   render() { this.r.render(this.scene, this.cam); }
 }

@@ -2,7 +2,7 @@
 // (the same data the collision grid was rasterised from) so what you see is exactly what you can walk on.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { DZ, LEVEL_Y, hull, inner, SOLIDS, WALL_H } from '/shared/galleon_shape.js';
+import { DZ, LEVEL_Y, hull, inner, ROOMS, SOLIDS, WALL_H } from '/shared/galleon_shape.js';
 import * as TX from './galleon_tex.js';
 
 const SEA_Y = -0.45;
@@ -143,6 +143,28 @@ export function buildGalleon(world, map, nav) {
   // hatch coamings
   for (const p of portals) if (p.hole) { const [x0, x1, z0, z1] = p.hole, B = batches[p.up.L], cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
     box(B, 'dark', cx, 0.09, z0, x1 - x0 + 0.2, 0.18, 0.12); box(B, 'dark', cx, 0.09, z1, x1 - x0 + 0.2, 0.18, 0.12); box(B, 'dark', x0, 0.09, cz, 0.12, 0.18, z1 - z0); box(B, 'dark', x1, 0.09, cz, 0.12, 0.18, z1 - z0); }
+
+  // ---------------- roofs (deck beams / planks over rooms; the roof of the room you stand in turns see-through) ----------------
+  const roofs = [];
+  function addRoofs() {
+    const tx = tex.dark;
+    for (const lvl of [0, 1, 2]) {
+      const rooms = Object.values(ROOMS).filter((r) => r.L === lvl && (lvl !== 2 || r.rects[0][0] < 5)).map((r) => [r.rects[0][0], r.rects[0][1]]).sort((a, b) => a[0] - b[0]);
+      const [pa, pb] = polyX(lvl); const ceil = (lvl === 2 ? 2.6 : LEVEL_Y[lvl + 1] - LEVEL_Y[lvl]) - 0.04;
+      rooms.forEach((r, i) => {
+        const xa = i === 0 ? pa : (rooms[i - 1][1] + r[0]) / 2, xb = i === rooms.length - 1 ? (lvl === 2 ? 14.6 : pb) : (r[1] + rooms[i + 1][0]) / 2;
+        const sh = new THREE.Shape(), n = Math.max(2, Math.ceil((xb - xa) / 0.5)), top = [], bot = [];
+        for (let k = 0; k <= n; k++) { const x = xa + (xb - xa) * k / n, w = inner(lvl, x); top.push([x, -w]); bot.push([x, w]); }
+        sh.moveTo(top[0][0], top[0][1]); for (const [x, y] of top) sh.lineTo(x, y); for (let k = bot.length - 1; k >= 0; k--) sh.lineTo(bot[k][0], bot[k][1]); sh.closePath();
+        for (const p of portals) if (p.hole && p.lo.L === lvl) { const h = p.hole; if (h[0] > xa + 0.3 && h[1] < xb - 0.3) { const pa2 = new THREE.Path(); pa2.moveTo(h[0], -h[2]); pa2.lineTo(h[0], -h[3]); pa2.lineTo(h[1], -h[3]); pa2.lineTo(h[1], -h[2]); pa2.closePath(); sh.holes.push(pa2); } }
+        const g = new THREE.ShapeGeometry(sh, 1); g.rotateX(-Math.PI / 2); scaleUV(g, 1 / 2.4, 1 / 2.4);
+        const mat = L({ map: tx, side: THREE.DoubleSide, transparent: true, opacity: 1 }); const grp = new THREE.Group(); grp.position.y = ceil; grp.add(new THREE.Mesh(g, mat));
+        const B = new Batch(); for (let x = xa + 1.2; x < xb - 0.5; x += 3.6) { const w = inner(lvl, x); box(B, 'dark', x, -0.14, 0, 0.18, 0.22, w * 2); } B.build(mats, grp);
+        levels[lvl].add(grp); roofs.push({ mat, grp, xa, xb, lvl, cur: 1, ceil });
+      });
+    }
+  }
+  addRoofs();
 
   // ---------------- walls from the collision grid ----------------
   function buildWalls(lvl) {
@@ -372,11 +394,20 @@ export function buildGalleon(world, map, nav) {
     nrm.offset.set(t * 0.004, t * 0.006); 
     for (const f of flags) { const pos = f.geometry.attributes.position, b = f.userData.base, w = f.userData.w; for (let i = 0; i < pos.count; i++) { const x = b[i * 3], k = x / w; pos.setZ(i, Math.sin(x * 1.5 - t * 4.2 + b[i * 3 + 1]) * 0.35 * k + Math.sin(x * 0.7 - t * 2.1) * 0.15 * k); pos.setY(i, b[i * 3 + 1] + Math.sin(x * 1.1 - t * 3.3) * 0.08 * k); } pos.needsUpdate = true; }
     for (const a of padMeshes) a.position.y = a.userData.base + Math.sin(t * 3 + a.parent.position.x) * 0.1;
+    const alvl = lobby ? -1 : active;
+    for (const r of roofs) {
+      const want = 1; void alvl;
+      r.cur += (want - r.cur) * 0.12; r.mat.opacity = r.cur; r.mat.depthWrite = r.cur > 0.95; r.grp.visible = roofsOn && r.cur > 0.02;
+    }
     // 3 lantern lights follow the nearest wall lamps on the player's deck
     const lvl = lobby ? 2 : active; const list = lamps[lvl] || []; const cand = list.map((l) => ({ l, d: (l.x - fx) ** 2 + (l.z - fz) ** 2 })).sort((a, b) => a.d - b.d).slice(0, 3);
     lampLights.forEach((pl, i) => { const c = cand[i]; if (!c || lobby) { pl.visible = false; return; } pl.visible = true; pl.position.set(c.l.x, LEVEL_Y[lvl] + c.l.y, c.l.z); pl.intensity = (lvl >= 2 ? 1.9 : 3.2) * (0.92 + 0.08 * Math.sin(t * 9 + i * 2) + 0.04 * Math.sin(t * 23 + i)); }); void _lp;
   }
+  // ceiling height of the roofed room around x on the active deck (0 = open sky)
+  const indoor = (fx) => { if (lobby) return 0; for (const r of roofs) if (r.lvl === active && fx > r.xa && fx < r.xb) return r.ceil; return 0; };
+  let roofsOn = true;
+  function setRoofsVisible(v) { roofsOn = v; for (const r of roofs) r.grp.visible = v; }
   function dispose() { root.parent && root.parent.remove(root); world.disposeTree(root); }
 
-  return { root, levels, doorMeshes, portals, setActive, update, addVents, addBell, addMapStand, addSpyglass, buildDoors, dispose, lamps, get active() { return active; } };
+  return { root, levels, setRoofsVisible, indoor, doorMeshes, portals, setActive, update, addVents, addBell, addMapStand, addSpyglass, buildDoors, dispose, lamps, get active() { return active; } };
 }

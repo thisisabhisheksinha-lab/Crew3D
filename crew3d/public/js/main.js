@@ -302,6 +302,7 @@ function applyDoors(ids, sound) {
   for (const d of map.doors) { const c = set.has(d.id); if (c && !S.doorsClosed.has(d.id)) newly = true; nav.setDoor(d.rect, c); }
   S.doorsClosed = set; world.setDoors(ids); if (newly) { sfx.door(); world.shake = 0.25; if (sound) toast('Doors are closing!', 2000); }
 }
+const camBlocked = (px, pz, x, z) => { const i = nav.idx(x, z); return i < 0 || nav.los[i] === 1 || !nav.losClear(px, pz, x, z); };
 function placeMesh(mesh, x, z, yo = 0) { mesh.userData.nx = x; mesh.userData.nz = z; world.place(mesh, x, z, yo); }
 const sameDeck = (z) => !world.ship || world.lobbyView || world.lvlOf(z) === world.activeLvl;
 function onSnap(m) {
@@ -442,7 +443,7 @@ function loop() {
   } else {
     updateLocal(dt, clockT); updateRemotes(dt, clockT);
     updateSpecName(); updateHint(clockT);
-    { const sp = specTarget(); const fx = sp ? sp.cx : S.me.x, fz = sp ? sp.cz : S.me.z; if (world.ship) { world.setActive(world.lvlOf(fz), false); world.ship.update(clockT, fx, fz); } world.updateCamera(fx, fz, dt); }
+    { const sp = specTarget(); const fx = sp ? sp.cx : S.me.x, fz = sp ? sp.cz : S.me.z; if (world.ship) { world.setActive(world.lvlOf(fz), false); world.ship.update(clockT, fx, fz); world.indoor = world.ship.indoor(fx); world.camBlock = camBlocked; } else world.indoor = 0; world.updateCamera(fx, fz, dt); }
     world.setVision(S.phase === 'play' && S.alive ? S.vr : 0);
     if (S.phase === 'play' || S.phase === 'lobby') updateHud(dt);
   }

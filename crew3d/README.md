@@ -99,5 +99,6 @@ Run the rules test with `node test/sim.mjs`.
 - Pick the map in the lobby (host) or in the pre-create game settings ("Map"). Decks are linked by stairs/ladders: walk onto the glowing pad.
 - Pirate tasks (Load the Cannons, Copy the Treasure Map, Trim the Sails, Aim the Cannons, Ring the Ship's Bells, Mend the Rigging, ...).
 - Sabotages are re-themed: lanterns out, signal flags torn, powder fuse lit, ship flooding. Hatch grates are the vents.
+- Rooms below deck and the Captain's Cabin have roofs (deck planks and beams); inside them the camera drops under the roof and pulls in at walls.
 - Mini-map shows the deck you are on; the full map shows all decks.
 - Files: shared/galleon_shape.js (layout), scripts/build_galleon.mjs (rebuilds public/assets/galleon.json), public/js/galleon.js (3D builder).
