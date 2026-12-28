@@ -14,6 +14,7 @@ export class Nav {
     const n = this.m.W * this.m.H;
     this.walk = unpack(data.nav.walk, n);
     this.los = unpack(data.nav.los, n);
+    this.hull = data.nav.hull ? unpack(data.nav.hull, n) : null;   // optional: ghost-roaming area (multi-deck maps)
     this.door = new Uint8Array(n);   // dynamic overlay: 1 = closed door cell
     this.S = this.m.S;
     // world bounds (used for ghosts)
@@ -41,7 +42,9 @@ export class Nav {
     return r * this.m.W + c;
   }
   walkable(x, z) { const i = this.idx(x, z); return i >= 0 && this.walk[i] === 1 && this.door[i] === 0; }
-  inBounds(x, z) { return x > this.minX && x < this.maxX && z > this.minZ && z < this.maxZ; }
+  inBounds(x, z) {
+    if (this.hull) { const i = this.idx(x, z); return i >= 0 && this.hull[i] === 1; }
+    return x > this.minX && x < this.maxX && z > this.minZ && z < this.maxZ; }
   // true if the straight line between two points is not blocked by a wall
   losClear(x0, z0, x1, z1) {
     const dx = x1 - x0, dz = z1 - z0;

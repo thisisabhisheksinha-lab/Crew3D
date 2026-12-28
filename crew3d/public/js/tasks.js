@@ -285,7 +285,7 @@ function distributor(root, api) {
 function divert(root, api, opts) {
   const target = opts.target || 'Weapons';
   const say = msgLine(root); say('Route power to ' + target + '. Flip the right breaker.');
-  const names = ['Weapons', 'Navigation', 'O2', 'Shields', 'Communications', 'Security', 'Upper Engine', 'Lower Engine'];
+  const names = opts.names || ['Weapons', 'Navigation', 'O2', 'Shields', 'Communications', 'Security', 'Upper Engine', 'Lower Engine'];
   const grid = h('<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px"></div>'); root.appendChild(grid);
   for (const n of names) {
     const b = h(`<button style="height:48px;font-size:15px">⚡ ${n}</button>`);

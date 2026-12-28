@@ -7,7 +7,7 @@ const MIN_PLAYERS = 3;
 export const DEFAULT_SETTINGS = {
   maxPlayers: 12, impostors: 1, killCooldown: 25, speed: 1, tasks: 6,
   discuss: 15, vote: 45, emergencies: 1, confirmEjects: true,
-  crewVision: 1, killRange: 2.8, taskBar: 0,
+  crewVision: 1, killRange: 2.8, taskBar: 0, map: 'skeld',
 };
 const IMP_VISION = 1.5;
 const CREW_ROLES = ['engineer', 'scientist', 'guardian', 'detective', 'tracker', 'noisemaker'];
@@ -46,18 +46,48 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = (Math.random() * (i + 1)) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
 export class Room {
-  constructor(code, nav, map, onEmpty) {
-    this.code = code; this.nav = nav.fork(); this.map = map; this.onEmpty = onEmpty;
+  constructor(code, maps, onEmpty) {
+    this.code = code; this.maps = maps; this.mapId = 'skeld'; this.onEmpty = onEmpty;
     this.public = false; this.banned = new Set(); this.doorUntil = new Map(); this.doorReady = new Map(); this.emptySince = 0;
-    this.doorsById = new Map(map.doors.map((d) => [d.id, d]));
     this.players = new Map(); this.nextId = 1; this.hostId = null;
     this.phase = 'lobby';
     this.settings = { ...DEFAULT_SETTINGS };
     this.bodies = []; this.sab = null; this.sabReadyAt = 0; this.meeting = null;
     this.created = Date.now();
-    this.stationById = new Map(map.tasks.map((t) => [t.id, t]));
-    this.ventById = new Map(map.vents.map((v) => [v.id, v]));
-    for (const v of map.vents) if (!v.stand) v.stand = safeStand(nav, v.pos);
+    this.useMap('skeld');
+  }
+  // switch the room to one of the loaded maps (lobby only)
+  useMap(id) {
+    const m = this.maps[id]; if (!m) return;
+    this.mapId = id; this.nav = m.nav.fork(); this.map = m.data;
+    this.doorsById = new Map(this.map.doors.map((d) => [d.id, d]));
+    this.stationById = new Map(this.map.tasks.map((t) => [t.id, t]));
+    this.ventById = new Map(this.map.vents.map((v) => [v.id, v]));
+    for (const v of this.map.vents) if (!v.stand) v.stand = safeStand(m.nav, v.pos);
+    this.portals = this.map.portals || [];
+    this.doorUntil = new Map(); this.doorReady = new Map();
+    for (const p of this.players.values()) { const sp = this.spawnPos(0); p.x = sp[0]; p.z = sp[1]; p.lastPos = Date.now(); p.budget = 1; }
+  }
+  // name of the room containing (x,z), or null
+  roomAt(x, z) {
+    const rr = this.map.roomRects;
+    if (rr) { for (const [k, rs] of Object.entries(rr)) for (const r of rs) if (x >= r[0] && x <= r[1] && z >= r[2] && z <= r[3]) return k; return null; }
+    let best = null, bd = 1e9; for (const [k, pos] of Object.entries(this.map.rooms)) { const d = dist(x, z, pos[0], pos[1]); if (d < bd) { bd = d; best = k; } }
+    return bd <= this.map.roomSpread ? best : null;
+  }
+  // stairs / ladders / hatches: step on a pad and arrive on the other deck
+  onPortal(p, id) {
+    if (p.inVent || p.left || (this.phase !== 'play' && this.phase !== 'lobby')) return;
+    const now = Date.now(); if (now < (p.portalAt || 0)) return;
+    const po = this.portals.find((q) => q.id === id); if (!po) return;
+    for (let i = 0; i < 2; i++) {
+      const e = po.ends[i];
+      if (dist(p.x, p.z, e.pos[0], e.pos[1]) <= 1.7) {
+        const to = po.ends[i].arrive;   // arrive = destination when stepping on this pad
+        p.x = to[0]; p.z = to[1]; p.lastPos = now; p.budget = 1; p.mv = false; p.portalAt = now + 900;
+        this.send(p, { t: 'tp', x: p.x, z: p.z, fade: 1 }); return;
+      }
+    }
   }
 
   // ---------- helpers ----------
@@ -85,7 +115,7 @@ export class Room {
       if (!p.bot || !p.alive || p.left) continue;
       if (p.waitUntil && now < p.waitUntil) { p.mv = false; continue; }
       if (!p.tgt || Math.hypot(p.tgt[0] - p.x, p.tgt[1] - p.z) < 1.2 || now - p.tgtAt > 9000) {
-        p.tgt = this.nav.nearestWalkable ? this.nav.nearestWalkable(...pts[(Math.random() * pts.length) | 0]) : pts[(Math.random() * pts.length) | 0]; p.tgtAt = now;
+        const near = pts.filter((q) => Math.abs(q[1] - p.z) < 12); const pl = near.length ? near : pts; p.tgt = this.nav.nearestWalkable(...pl[(Math.random() * pl.length) | 0]); p.tgtAt = now;
         if (Math.random() < 0.4) p.waitUntil = now + 1500 + Math.random() * 3500; p.lastX = p.x; p.lastZ = p.z; p.stuckAt = now; continue;
       }
       const dx = p.tgt[0] - p.x, dz = p.tgt[1] - p.z, l = Math.hypot(dx, dz) || 1, step = this.speed() * 0.8 * dt;
@@ -131,6 +161,7 @@ export class Room {
   setKey(key, value) {
     if (key === 'confirmEjects') this.settings.confirmEjects = !!value;
     else if (key === 'public') this.public = !!value;
+    else if (key === 'map') { if (this.maps[value] && this.phase === 'lobby') { this.useMap(value); this.settings.map = value; } }
     else if (Object.hasOwn(LIMITS, key)) { let v = Number(value); if (Number.isFinite(v)) { if (INT_KEYS.has(key)) v = Math.round(v); this.settings[key] = clamp(v, LIMITS[key][0], LIMITS[key][1]); } }
   }
   setCosmetic(p, hat, pet) {
@@ -150,6 +181,7 @@ export class Room {
     if (p.id !== this.hostId || this.phase !== 'lobby') return;
     if (key === 'confirmEjects') this.settings.confirmEjects = !!value;
     else if (key === 'public') this.public = !!value;
+    else if (key === 'map') { if (!this.maps[value]) return; this.useMap(value); this.settings.map = value; for (const q of this.players.values()) this.send(q, { t: 'tp', x: q.x, z: q.z }); this.broadcast({ t: 'mapchg', map: value }); }
     else if (Object.hasOwn(LIMITS, key)) {
       let v = Number(value); if (!Number.isFinite(v)) return;
       if (INT_KEYS.has(key)) v = Math.round(v);
@@ -179,7 +211,7 @@ export class Room {
     const impOrder = order.filter((q) => q.role === 'imp');
     let ideck = [];
     for (const q of impOrder) { if (!ideck.length) ideck = shuffle([...IMP_ROLES]); q.sub = ideck.pop(); }
-    const common = pickCommon(1);
+    const common = pickCommon(1, this.map);
     ps.forEach((q, i) => {
       const sp = this.spawnPos(i); q.x = sp[0]; q.z = sp[1]; q.alive = true; q.left = false; q.inVent = false; q.ventId = null;
       q.emergencies = this.settings.emergencies; q.vote = undefined; q.hold = null; q.lastPos = Date.now();
@@ -477,8 +509,7 @@ export class Room {
     const rooms = {}; for (const k of Object.keys(this.map.rooms)) rooms[k] = [];
     for (const q of this.players.values()) {
       if (!q.alive || q.left || q.inVent) continue;
-      let best = null, bd = 1e9; for (const [k, pos] of Object.entries(this.map.rooms)) { const d = dist(q.x, q.z, pos[0], pos[1]); if (d < bd) { bd = d; best = k; } }
-      if (best && bd <= this.map.roomSpread) rooms[best].push(q.color);
+      const best = this.roomAt(q.x, q.z); if (best) rooms[best].push(q.color);
     }
     return rooms;
   }

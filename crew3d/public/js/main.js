@@ -17,7 +17,7 @@ const SETTING_DEFS = [
   ['vote', 'Voting time (s)', 15, 120, 5], ['emergencies', 'Emergency meetings', 0, 3, 1],
   ['crewVision', 'Crewmate vision', 0.5, 1.5, 0.25], ['killRange', 'Kill distance', 1.5, 4.5, 0.5], ['taskBar', 'Task bar (0 live, 1 meetings, 2 hidden)', 0, 2, 1],
 ];
-const DEFAULTS = { maxPlayers: 12, impostors: 1, speed: 1, killCooldown: 25, tasks: 6, discuss: 15, vote: 45, emergencies: 1, crewVision: 1, killRange: 2.8, taskBar: 0, confirmEjects: true, public: false };
+const DEFAULTS = { map: 'skeld', maxPlayers: 12, impostors: 1, speed: 1, killCooldown: 25, tasks: 6, discuss: 15, vote: 45, emergencies: 1, crewVision: 1, killRange: 2.8, taskBar: 0, confirmEjects: true, public: false };
 const ROLE_INFO = {
   imp: ['IMPOSTOR', '#ff4d4d', 'Kill the crew without being caught.'],
   crew: ['CREWMATE', '#7ad9ff', 'Finish your tasks and find the impostors.'],
@@ -57,12 +57,10 @@ window.__crew = { S, net, voice, hud: () => setHudMode('play') };
 (async function boot() {
   const q = new URLSearchParams(location.search); if (q.get('room')) $('code').value = q.get('room').toUpperCase().slice(0, 4);
   $('name').value = localStorage.getItem('crew3d.name') || '';
-  map = await (await fetch('/assets/mapdata.json')).json(); nav = new Nav(map);
+  map = await (await fetch('/assets/mapdata.json')).json(); mapCache.skeld = map; nav = new Nav(map);
   world = new World($('c')); window.__crew.world = world;
-  try { await world.loadMap('/assets/map.glb', (p) => { $('loadMsg').textContent = `Loading map… ${Math.round(p * 100)}%`; }); }
+  try { await buildScene(true); }
   catch (e) { $('loadMsg').textContent = 'Failed to load the map: ' + e.message; return; }
-  world.addVentProps(map.vents); world.addButtonProp(map.button); world.buildDoors(map.doors);
-  world.addConsole(map.consoles.cams, 0x44ddff); world.addConsole(map.consoles.admin, 0x66ffaa);
   buildMinimap(); buildPreSettings(); buildLobbyStatic();
   $('btnGfx').textContent = 'Gfx: ' + world.quality; $('btnView').textContent = VIEW_LABEL[world.mode];
   if (!document.fullscreenEnabled && !document.webkitFullscreenEnabled) $('btnFs').classList.add('hidden');
@@ -72,6 +70,47 @@ window.__crew = { S, net, voice, hud: () => setHudMode('play') };
   const sess = loadSess(); if (sess) { $('menuErr').textContent = 'Reconnecting to your game…'; attemptRejoin(); }
 })();
 
+// ---------- maps: the Skeld-style station and the Pirate Galleon can be swapped in the lobby ----------
+const mapCache = {}; let mapId = 'skeld', mapLoading = false, mapWant = 'skeld';
+const MAP_NAMES = { skeld: 'Space Station', galleon: 'Pirate Galleon' };
+async function buildScene(first) {
+  if (mapId === 'galleon') {
+    world.deck = { DZ: map.meta.DZ, levelY: map.meta.levelY };
+    const { buildGalleon } = await import('./galleon.js');
+    world.ship = buildGalleon(world, map, nav); world.scene.add(world.ship.root); world.scene.background.set(0x060b18);
+    world.ship.setActive(2, false);
+  } else {
+    await world.loadMap('/assets/map.glb', (p) => { $('loadMsg').textContent = `Loading map… ${Math.round(p * 100)}%`; });
+  }
+  world.addVentProps(map.vents); world.addButtonProp(map.button); world.buildDoors(map.doors);
+  world.addConsole(map.consoles.cams, 0x44ddff, 'cams'); world.addConsole(map.consoles.admin, 0x66ffaa, 'admin');
+  const mm = $('minimap'); if (mapId === 'galleon') { const w = mm.getBoundingClientRect().width || 240; mm.style.height = Math.round(w / 2.7) + 'px'; mm.height = Math.round(mm.width / 2.7); } else { mm.style.height = ''; mm.height = 140; mm.width = 240; }
+  if (!first) { buildSabLabels(); $('doorBtns').dataset.built = ''; }
+}
+async function applyMap(id) {
+  mapWant = id; if (id === mapId || mapLoading) return;
+  mapLoading = true; $('loading').classList.remove('hidden'); $('loadMsg').textContent = 'Loading ' + (MAP_NAMES[id] || id) + '…';
+  try {
+    if (!mapCache[id]) mapCache[id] = await (await fetch(id === 'galleon' ? '/assets/galleon.json' : '/assets/mapdata.json')).json();
+    world.clearMap(); map = mapCache[id]; nav = new Nav(map); mapId = id;
+    await buildScene(false); buildMinimap(); S.doorsClosed = new Set(); world.camInit = false;
+    for (const p of S.players.values()) { p.seenOnce = false; }
+    clearBodies();
+  } catch (e) { toast('Could not load the map: ' + e.message, 4000); }
+  mapLoading = false; $('loading').classList.add('hidden');
+  if (mapWant !== mapId) applyMap(mapWant);
+}
+const SAB_TXT = {
+  skeld: { lights: ['LIGHTS OUT', 'Lights are out! Fix them in Electrical', 'LIGHTS SABOTAGED<br><small>Fix the switch panel in Electrical</small>', 'Fix Lights'], comms: ['COMMS DOWN', 'Communications are down! Fix them in Communications', 'COMMS SABOTAGED<br><small>Fix the panel in Communications</small>', 'Fix Comms'],
+    reactor: ['REACTOR MELTDOWN', 'REACTOR MELTDOWN!', 'REACTOR MELTDOWN', 'Stabilize Reactor'], o2: ['OXYGEN DEPLETED', 'O₂ DEPLETED!', 'O₂ DEPLETED', 'Restore Oxygen'] },
+  galleon: { lights: ['LANTERNS OUT', 'The lanterns are out! Relight them in the Quarters', 'LANTERNS OUT<br><small>Relight the lanterns in the Quarters (below deck)</small>', 'Relight the Lanterns'], comms: ['SIGNAL FLAGS TORN', 'The signal flags are torn! Mend them in the Crow\'s Nest', 'SIGNAL FLAGS TORN<br><small>Mend them in the Crow\'s Nest (climb the mast)</small>', 'Mend the Signal Flags'],
+    reactor: ['POWDER FUSE LIT', 'THE POWDER FUSE IS LIT!', 'POWDER FUSE LIT', 'Snuff the Fuse'], o2: ['SHIP FLOODING', 'THE SHIP IS FLOODING!', 'SHIP FLOODING', 'Work the Bilge Pump'] },
+};
+const sabTxt = (k, i) => (SAB_TXT[mapId] || SAB_TXT.skeld)[k][i];
+const SAB_BTN = { skeld: { lights: ['💡 Lights', 'Crew can barely see'], reactor: ['☢ Reactor meltdown', 'Two crew must hold both panels'], comms: ['📡 Comms', 'Crew lose tasks, cameras and admin'], o2: ['💨 O₂ depletion', 'Two codes must be entered'] },
+  galleon: { lights: ['🕯 Snuff the lanterns', 'Crew can barely see'], reactor: ['💣 Light the powder fuse', 'Two crew must hold both fuses in the Magazine'], comms: ['🚩 Tear the signal flags', 'Crew lose tasks, spyglass and map table'], o2: ['🌊 Flood the hold', 'Two bilge pumps must be worked'] } };
+function buildSabLabels() { $('sabMenu').querySelectorAll('button[data-k]').forEach((b) => { const t = SAB_BTN[mapId][b.dataset.k]; if (t) b.innerHTML = `${t[0]}<small>${t[1]}</small>`; }); }
+
 const loadSess = () => { try { return JSON.parse(sessionStorage.getItem('crew3d.sess')); } catch { return null; } };
 const saveSess = (o) => sessionStorage.setItem('crew3d.sess', JSON.stringify(o));
 const clearSess = () => sessionStorage.removeItem('crew3d.sess');
@@ -80,13 +119,13 @@ const clearSess = () => sessionStorage.removeItem('crew3d.sess');
 // networking
 // =====================================================================================
 function readPreSettings() {
-  const o = { ...DEFAULTS }; document.querySelectorAll('#preGrid input').forEach((i) => { o[i.dataset.k] = i.type === 'checkbox' ? i.checked : +i.value; });
+  const o = { ...DEFAULTS }; o.map = ($('preMap') || {}).value || 'skeld'; document.querySelectorAll('#preGrid input').forEach((i) => { o[i.dataset.k] = i.type === 'checkbox' ? i.checked : +i.value; });
   localStorage.setItem('crew3d.pre', JSON.stringify(o)); return o;
 }
 function buildPreSettings() {
   let saved = {}; try { saved = JSON.parse(localStorage.getItem('crew3d.pre')) || {}; } catch {}
-  const v = { ...DEFAULTS, ...saved };
-  $('preGrid').innerHTML = SETTING_DEFS.map(([k, label, mn, mx, st]) => `<label>${label}<input data-k="${k}" type="number" min="${mn}" max="${mx}" step="${st}" value="${v[k]}"></label>`).join('')
+  const v = { ...DEFAULTS, ...saved }; setTimeout(() => { if ($('preMap')) $('preMap').value = v.map || 'skeld'; });
+  $('preGrid').innerHTML = `<label>Map<select id="preMap"><option value="skeld">Space Station</option><option value="galleon">Pirate Galleon</option></select></label>` + SETTING_DEFS.map(([k, label, mn, mx, st]) => `<label>${label}<input data-k="${k}" type="number" min="${mn}" max="${mx}" step="${st}" value="${v[k]}"></label>`).join('')
     + `<label>Confirm ejects<input data-k="confirmEjects" type="checkbox" ${v.confirmEjects ? 'checked' : ''}></label><label>Public room (listed)<input data-k="public" type="checkbox" ${v.public ? 'checked' : ''}></label>`;
 }
 let entering = false;
@@ -133,7 +172,7 @@ net.on('norejoin', () => { clearSess(); rejoining = false; if (S.phase === 'menu
 net.on('kicked', () => { clearSess(); alert('The host removed you from the room.'); location.href = '/'; });
 
 net.on('joined', (m) => {
-  S.id = m.id; S.code = m.code; S.phase = 'lobby'; S.me.x = m.x; S.me.z = m.z;
+  S.id = m.id; S.code = m.code; S.phase = 'lobby'; S.me.x = m.x; S.me.z = m.z; if (m.map) applyMap(m.map);
   saveSess({ code: m.code, token: m.token });
   $('menu').classList.add('hidden'); $('lobby').classList.remove('hidden'); $('hud').classList.remove('hidden');
   setHudMode('lobby'); $('roomCode').textContent = m.code; $('menuErr').textContent = '';
@@ -143,7 +182,7 @@ net.on('joined', (m) => {
 });
 net.on('rejoined', (m) => {
   rejoining = false; $('toast').textContent = ''; $('menu').classList.add('hidden'); $('lobby').classList.add('hidden'); $('hud').classList.remove('hidden');
-  S.id = m.id; S.code = m.code; S.hostId = m.hostId; S.settings = m.settings; S.role = m.role; S.sub = m.sub || null; S.uses = m.uses || 0; S.imps = m.impostors; S.alive = m.alive; S.inVent = false;
+  S.id = m.id; S.code = m.code; S.hostId = m.hostId; S.settings = m.settings; if (m.settings && m.settings.map) applyMap(m.settings.map); S.role = m.role; S.sub = m.sub || null; S.uses = m.uses || 0; S.imps = m.impostors; S.alive = m.alive; S.inVent = false;
   S.me.x = m.x; S.me.z = m.z; S.tasks = m.tasks.map((t) => ({ ...t }));
   const ids = new Set(m.players.map((p) => p.id));
   for (const id of [...S.players.keys()]) if (!ids.has(id)) removePlayer(id);
@@ -162,7 +201,7 @@ net.on('rejoined', (m) => {
 });
 
 net.on('lobby', (m) => {
-  S.hostId = m.hostId; S.settings = m.settings; S.lobbyRoster = m.players;
+  S.hostId = m.hostId; S.settings = m.settings; S.lobbyRoster = m.players; if (m.settings.map && m.settings.map !== mapWant) applyMap(m.settings.map);
   if (S.phase === 'ended') { const host = S.hostId === S.id; $('btnAgain').classList.toggle('hidden', !host); $('endWait').classList.toggle('hidden', host); }
   if (S.phase !== 'lobby') return;
   const ids = new Set(m.players.map((p) => p.id));
@@ -172,7 +211,8 @@ net.on('lobby', (m) => {
 });
 net.on('left', (m) => { const p = S.players.get(m.id); if (p && S.phase !== 'lobby') { toast(`${p.name} left the game`); p.left = true; p.al = false; p.vis = false; if (p.mesh) p.mesh.visible = false; if (p.petMesh) p.petMesh.visible = false; } });
 net.on('disc', (m) => { const p = S.players.get(m.id); if (p) toast(`${p.name} lost connection…`); });
-net.on('tp', (m) => { S.me.x = m.x; S.me.z = m.z; world.camInit = false; });
+net.on('tp', (m) => { S.me.x = m.x; S.me.z = m.z; world.camInit = false; if (m.fade) fadeFlash(); });
+function fadeFlash() { let f = $('fadeFlash'); if (!f) { f = document.createElement('div'); f.id = 'fadeFlash'; f.style.cssText = 'position:fixed;inset:0;background:#000;opacity:0;pointer-events:none;z-index:40;transition:opacity .12s'; document.body.appendChild(f); } f.style.transition = 'none'; f.style.opacity = '0.85'; void f.offsetWidth; f.style.transition = 'opacity .45s'; f.style.opacity = '0'; }
 net.on('tolobby', () => {
   S.phase = 'lobby'; S.alive = true; S.inVent = false; S.sab = null; S.sabInfo = null; S.role = 'crew'; S.sub = null; S.imps = [];
   for (const p of S.players.values()) { p.al = true; p.left = false; if (p.mesh) world.setGhost(p.mesh, false); refreshTag(p); }
@@ -202,11 +242,11 @@ net.on('vent', (m) => {
 });
 net.on('sab', (m) => {
   S.sabInfo = { kind: m.kind, stations: m.stations };
-  slam('SABOTAGE: ' + ({ lights: 'LIGHTS OUT', comms: 'COMMS DOWN', reactor: 'REACTOR MELTDOWN', o2: 'OXYGEN DEPLETED' }[m.kind] || m.kind.toUpperCase()), '#e65100', 1700);
+  slam('SABOTAGE: ' + (sabTxt(m.kind, 0) || m.kind.toUpperCase()), '#e65100', 1700);
   world.setMarkers('sab', Object.values(m.stations), 0xff3b3b);
-  if (m.kind === 'lights') { sfx.startSiren(1800); toast('Lights are out! Fix them in Electrical', 3500); }
-  else if (m.kind === 'comms') { sfx.startSiren(1800); toast('Communications are down! Fix them in Communications', 3500); refreshTaskMarkers(); renderTaskList(); }
-  else { sfx.startSiren(0); $('redFlash').classList.add('on'); toast(m.kind === 'reactor' ? 'REACTOR MELTDOWN!' : 'O₂ DEPLETED!', 3500); world.shake = 0.3; }
+  if (m.kind === 'lights') { sfx.startSiren(1800); toast(sabTxt('lights', 1), 3500); }
+  else if (m.kind === 'comms') { sfx.startSiren(1800); toast(sabTxt('comms', 1), 3500); refreshTaskMarkers(); renderTaskList(); }
+  else { sfx.startSiren(0); $('redFlash').classList.add('on'); toast(sabTxt(m.kind, 1), 3500); world.shake = 0.3; }
 });
 net.on('sabend', () => {
   S.sabInfo = null; S.sab = null; world.setMarkers('sab', [], 0); sfx.stopSiren(); $('redFlash').classList.remove('on'); $('sabBanner').classList.add('hidden');
@@ -262,6 +302,8 @@ function applyDoors(ids, sound) {
   for (const d of map.doors) { const c = set.has(d.id); if (c && !S.doorsClosed.has(d.id)) newly = true; nav.setDoor(d.rect, c); }
   S.doorsClosed = set; world.setDoors(ids); if (newly) { sfx.door(); world.shake = 0.25; if (sound) toast('Doors are closing!', 2000); }
 }
+function placeMesh(mesh, x, z, yo = 0) { mesh.userData.nx = x; mesh.userData.nz = z; world.place(mesh, x, z, yo); }
+const sameDeck = (z) => !world.ship || world.lobbyView || world.lvlOf(z) === world.activeLvl;
 function onSnap(m) {
   const seen = new Set();
   for (const e of m.ps) {
@@ -271,14 +313,14 @@ function onSnap(m) {
     const p = ensurePlayer(e.id); if (!!p.cloaked !== !!e.cl) { p.cloaked = !!e.cl; fadeMesh(p.mesh, p.cloaked); }
     p.tx = e.x; p.tz = e.z; p.try = e.ry; p.mv = !!e.mv; p.vent = !!e.v; world.setShield(p.mesh, !!e.sh); world.setVisual(p.mesh, !!e.vt);
     if (p.al !== !!e.al || !p.seenOnce) { p.al = !!e.al; world.setGhost(p.mesh, !p.al); }
-    if (!p.seenOnce) { p.mesh.position.set(e.x, 0, e.z); p.seenOnce = true; }
+    if (!p.seenOnce) { p.cx = e.x; p.cz = e.z; placeMesh(p.mesh, e.x, e.z); p.seenOnce = true; }
     p.vis = true;
   }
   for (const p of S.players.values()) if (p.id !== S.id && !seen.has(p.id)) { p.vis = false; p.seenOnce = false; }
   S.uses = m.u ?? S.uses; S.acd = m.acd || 0; S.ad = m.ad || 0; S.vl = m.vl || 0; S.track = m.tr || null; S.progress = m.prog; S.vr = m.vr; S.killCd = m.kcd; S.sabCd = m.scd; S.em = m.em; S.sab = m.sab;
   if (m.dc === 0 ? S.doorsClosed.size > 0 : (m.dc && (m.dc.length !== S.doorsClosed.size || m.dc.some((i) => !S.doorsClosed.has(i))))) applyDoors(m.dc || []);
   const ids = new Set(m.bodies.map((b) => b.id));
-  for (const b of m.bodies) if (!S.bodies.has(b.id)) { const mesh = world.makeBody(CONST.COLORS[b.c][1]); mesh.position.set(b.x, 0, b.z); world.scene.add(mesh); S.bodies.set(b.id, { x: b.x, z: b.z, mesh }); }
+  for (const b of m.bodies) if (!S.bodies.has(b.id)) { const mesh = world.makeBody(CONST.COLORS[b.c][1]); placeMesh(mesh, b.x, b.z); world.scene.add(mesh); S.bodies.set(b.id, { x: b.x, z: b.z, mesh }); }
   for (const [id, b] of [...S.bodies]) if (!ids.has(id)) { world.scene.remove(b.mesh); world.disposeTree(b.mesh); S.bodies.delete(id); }
 }
 function clearBodies() { for (const b of S.bodies.values()) { world.scene.remove(b.mesh); world.disposeTree(b.mesh); } S.bodies.clear(); }
@@ -292,12 +334,12 @@ function ensurePlayer(id, info) {
   if (info) { if (info.name != null) p.name = info.name; if (info.color != null) p.color = info.color; if (info.alive != null) p.al = info.alive; if (info.hat != null) p.hat = info.hat; if (info.pet != null) p.pet = info.pet; }
   if (!p.mesh) {
     p.mesh = world.makeCrew(CONST.COLORS[p.color][1]); world.scene.add(p.mesh); p.mesh.visible = false; p.builtColor = p.color;
-    if (id === S.id) { p.mesh.position.set(S.me.x, 0, S.me.z); p.vis = true; }
+    if (id === S.id) { placeMesh(p.mesh, S.me.x, S.me.z); p.vis = true; }
   }
   const LK = look(p);
   if (p.builtColor !== LK.color) { world.setCrewColor(p.mesh, CONST.COLORS[LK.color][1]); p.builtColor = LK.color; if (p.petMesh) { world.scene.remove(p.petMesh); p.petMesh = null; p.builtPet = -1; } }
   if (p.builtHat !== LK.hat) { world.setHat(p.mesh, LK.hat); p.builtHat = LK.hat; }
-  if (p.builtPet !== p.pet) { if (p.petMesh) world.scene.remove(p.petMesh); p.petMesh = world.makePet(p.pet, CONST.COLORS[p.color][1]); if (p.petMesh) { world.scene.add(p.petMesh); p.petMesh.position.set(p.mesh.position.x, 0.4, p.mesh.position.z); } p.builtPet = p.pet; }
+  if (p.builtPet !== p.pet) { if (p.petMesh) world.scene.remove(p.petMesh); p.petMesh = world.makePet(p.pet, CONST.COLORS[p.color][1]); if (p.petMesh) { world.scene.add(p.petMesh); placeMesh(p.petMesh, p.mesh.userData.nx ?? 0, p.mesh.userData.nz ?? 0, 0.4); } p.builtPet = p.pet; }
   refreshTag(p); return p;
 }
 function refreshTag(p) {
@@ -320,10 +362,10 @@ function specTarget() { if (S.spec == null || S.alive || S.phase !== 'play') ret
 function updateSpecName() { const sp = specTarget(); let el = $('specName'); if (sp) { if (!el) { el = document.createElement('div'); el.id = 'specName'; $('hud').appendChild(el); } if (el.textContent !== '👁 ' + sp.name) el.textContent = '👁 ' + sp.name; } else if (el) el.remove(); }
 function setSelfGhost() { $('specBtn').classList.remove('hidden'); const me = S.players.get(S.id); if (me && me.mesh) world.setGhost(me.mesh, true); $('ghostTag').classList.remove('hidden'); }
 function updatePet(p, x, z, ry, t, show, dt) {
-  const pm = p.petMesh; if (!pm) return; pm.visible = show && p.al;
+  const pm = p.petMesh; if (!pm) return; pm.visible = show && p.al && sameDeck(z);
   if (!pm.visible) return; const bx = x - Math.sin(ry) * 0.85 + Math.cos(ry) * 0.45, bz = z - Math.cos(ry) * 0.85 - Math.sin(ry) * 0.45;
-  const k = 1 - Math.exp(-6 * dt); pm.position.x += (bx - pm.position.x) * k; pm.position.z += (bz - pm.position.z) * k;
-  pm.position.y = 0.38 + Math.sin(t * 3 + p.id) * 0.06; pm.rotation.y = t * (pm.userData.id === 5 ? 3 : 0.8);
+  const k = 1 - Math.exp(-6 * dt); const u = pm.userData; if (u.nx == null || Math.hypot(u.nx - bx, u.nz - bz) > 6) { u.nx = bx; u.nz = bz; }
+  u.nx += (bx - u.nx) * k; u.nz += (bz - u.nz) * k; world.place(pm, u.nx, u.nz, 0.38 + Math.sin(t * 3 + p.id) * 0.06); pm.rotation.y = t * (u.id === 5 ? 3 : 0.8);
 }
 
 // =====================================================================================
@@ -355,12 +397,17 @@ function updateLocal(dt, now) {
     if (fpp) S.me.ry = world.yaw + Math.PI;
   }
   S.me.mv = moving; if (moving) sfx.step(now);
+  if (world.ship && canMove() && now > (S.portalLock || 0) && (S.phase === 'play' || S.phase === 'lobby')) {
+    for (const po of map.portals) for (const en of po.ends) if (dist2(S.me.x, S.me.z, en.pos[0], en.pos[1]) < 0.8) {
+      net.send({ t: 'portal', id: po.id }); S.portalLock = now + 1.1; S.me.x = en.arrive[0]; S.me.z = en.arrive[1]; world.camInit = false; fadeFlash(); sfx.click(); S.lastSend = 0; break;
+    }
+  }
   if (canMove() && (now - S.lastSend > 0.066) && (moving || now - S.lastSend > 0.6 || S.lastSent.x !== S.me.x)) {
     net.send({ t: 'pos', x: +S.me.x.toFixed(3), z: +S.me.z.toFixed(3), ry: +S.me.ry.toFixed(2), mv: moving ? 1 : 0 });
     S.lastSend = now; S.lastSent.x = S.me.x; S.lastSent.z = S.me.z;
   }
   if (me && me.mesh) {
-    me.mesh.visible = !fpp; me.mesh.position.set(S.me.x, 0, S.me.z);
+    me.mesh.visible = !fpp; placeMesh(me.mesh, S.me.x, S.me.z);
     let d = S.me.ry - me.mesh.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); me.mesh.rotation.y += d * Math.min(1, dt * 14);
     world.animateCrew(me.mesh, moving, now);
     if (S.cloaked && S.alive && !S.inVent) { me.ventFaded = true; fadeMesh(me.mesh, true); }
@@ -373,27 +420,29 @@ function updateRemotes(dt, now) {
   for (const p of S.players.values()) {
     if (p.id === S.id || !p.mesh) continue;
     const show = p.vis && !p.left && !p.vent;
-    p.mesh.visible = show; if (p.petMesh) p.petMesh.visible = show && p.al; if (!show) continue;
-    const k = 1 - Math.exp(-16 * dt);
-    p.mesh.position.x += (p.tx - p.mesh.position.x) * k; p.mesh.position.z += (p.tz - p.mesh.position.z) * k;
+    if (p.cx == null) { p.cx = p.tx; p.cz = p.tz; }
+    const vis = show && sameDeck(p.cz); p.mesh.visible = vis; if (p.petMesh) p.petMesh.visible = vis && p.al; if (!vis) continue;
+    const k = Math.hypot(p.tx - p.cx, p.tz - p.cz) > 8 ? 1 : 1 - Math.exp(-16 * dt);
+    p.cx += (p.tx - p.cx) * k; p.cz += (p.tz - p.cz) * k; placeMesh(p.mesh, p.cx, p.cz);
     let d = p.try - p.mesh.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); p.mesh.rotation.y += d * Math.min(1, dt * 14);
     world.animateCrew(p.mesh, p.mv, now);
-    updatePet(p, p.mesh.position.x, p.mesh.position.z, p.mesh.rotation.y, now, true, dt);
+    updatePet(p, p.cx, p.cz, p.mesh.rotation.y, now, true, dt);
     const sp = voice.isSpeaking(p.id) && S.phase !== 'meeting'; if (p.tag) p.tag.scale.set(sp ? 2 : 1.5, sp ? 0.5 : 0.375, 1);
   }
-  for (const b of S.bodies.values()) b.mesh.visible = S.phase !== 'meeting';
+  for (const b of S.bodies.values()) b.mesh.visible = S.phase !== 'meeting' && sameDeck(b.z);
 }
 
 let lastT = performance.now(), clockT = 0, frame = 0;
 function loop() {
   const nowMs = performance.now(); const dt = Math.min(0.05, (nowMs - lastT) / 1000); lastT = nowMs; clockT += dt; frame++;
+  if (mapLoading) { requestAnimationFrame(loop); return; }
   if (S.phase === 'menu') {
-    const c = map.rooms.Cafeteria, a = clockT * 0.12;
-    world.cam.position.set(c[0] + Math.sin(a) * 26, 17, c[1] + Math.cos(a) * 26); world.cam.lookAt(c[0], 0, c[1]); world.setVision(0);
+    const c = map.rooms[map.spawnRoom || 'Cafeteria'], a = clockT * 0.12, [cw, cy, cz] = world.toWorld(c[0], c[1]);
+    world.cam.position.set(cw + Math.sin(a) * 26, cy + 17, cz + Math.cos(a) * 26); world.cam.lookAt(cw, cy, cz); world.setVision(0);
   } else {
     updateLocal(dt, clockT); updateRemotes(dt, clockT);
     updateSpecName(); updateHint(clockT);
-    { const sp = specTarget(); if (sp) world.updateCamera(sp.mesh.position.x, sp.mesh.position.z, dt); else world.updateCamera(S.me.x, S.me.z, dt); }
+    { const sp = specTarget(); const fx = sp ? sp.cx : S.me.x, fz = sp ? sp.cz : S.me.z; if (world.ship) { world.setActive(world.lvlOf(fz), false); world.ship.update(clockT, fx, fz); } world.updateCamera(fx, fz, dt); }
     world.setVision(S.phase === 'play' && S.alive ? S.vr : 0);
     if (S.phase === 'play' || S.phase === 'lobby') updateHud(dt);
   }
@@ -434,6 +483,7 @@ const commsDown = () => S.sabInfo && S.sabInfo.kind === 'comms' && S.role !== 'i
 const critSab = (k) => k === 'reactor' || k === 'o2';
 function refreshTaskMarkers() { world.setMarkers('task', commsDown() ? [] : S.tasks.filter((t) => !t.done).map(taskPos), 0xffd400); }
 function roomAt(x, z) {
+  if (map.roomRects) { for (const [k, rs] of Object.entries(map.roomRects)) for (const r of rs) if (x >= r[0] && x <= r[1] && z >= r[2] && z <= r[3]) return k; return 'Passage'; }
   let best = 'Hallway', bd = 1e9; for (const [k, p] of Object.entries(map.rooms)) { const d = dist2(x, z, p[0], p[1]); if (d < bd) { bd = d; best = k; } }
   return bd <= map.roomSpread ? best : 'Hallway';
 }
@@ -495,9 +545,9 @@ function updateHud() {
     $('aSabotage').firstChild.textContent = S.sab ? 'DOORS' : S.sabCd > 0 ? 'SABOTAGE' : 'SABOTAGE';
   }
   if (S.sab && critSab(S.sab.kind)) {
-    const s = Math.ceil(S.sab.left / 1000); const name = S.sab.kind === 'reactor' ? 'REACTOR MELTDOWN' : 'O₂ DEPLETED';
-    $('sabBanner').classList.remove('hidden'); $('sabBanner').innerHTML = `${name} — ${s}s<br><small>${S.sab.kind === 'reactor' ? 'Two players must hold both panels' : 'Enter the codes at both panels'}</small>`;
-  } else if (S.sab) { $('sabBanner').classList.remove('hidden'); $('sabBanner').innerHTML = S.sab.kind === 'comms' ? 'COMMS SABOTAGED<br><small>Fix the panel in Communications</small>' : 'LIGHTS SABOTAGED<br><small>Fix the switch panel in Electrical</small>'; }
+    const s = Math.ceil(S.sab.left / 1000); const name = sabTxt(S.sab.kind, 2);
+    $('sabBanner').classList.remove('hidden'); $('sabBanner').innerHTML = `${name} — ${s}s<br><small>${S.sab.kind === 'reactor' ? (mapId === 'galleon' ? 'Two players must hold both fuses' : 'Two players must hold both panels') : (mapId === 'galleon' ? 'Work both bilge pumps' : 'Enter the codes at both panels')}</small>`;
+  } else if (S.sab) { $('sabBanner').classList.remove('hidden'); $('sabBanner').innerHTML = sabTxt(S.sab.kind, 2); }
   else $('sabBanner').classList.add('hidden');
 }
 let toastTimer = 0;
@@ -544,7 +594,10 @@ function buildMinimap() {
   }
   ctx.putImageData(img, 0, 0);
 }
-const mapP = (w, h, x, z) => { const { W, H, CX, CY, X0, Y0, CELL, S: sc } = nav.m; return [((x / sc + CX - X0) / CELL) * (w / W), (H - (CY - z / sc - Y0) / CELL) * (h / H)]; };
+let mapView = null;
+const mapP = (w, h, x, z) => { if (mapView) { const v = mapView; return [(x - v.xa) / (v.xb - v.xa) * w, (v.zb - z) / (v.zb - v.za) * h]; }
+  return mapPFull(w, h, x, z); };
+const mapPFull = (w, h, x, z) => { const { W, H, CX, CY, X0, Y0, CELL, S: sc } = nav.m; return [((x / sc + CX - X0) / CELL) * (w / W), (H - (CY - z / sc - Y0) / CELL) * (h / H)]; };
 function roomLabels(ctx, w, h, size) {
   ctx.font = `bold ${size}px system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   for (const [n, p] of Object.entries(map.rooms)) {
@@ -553,8 +606,15 @@ function roomLabels(ctx, w, h, size) {
     ctx.strokeStyle = 'rgba(120,170,255,.6)'; ctx.lineWidth = 1; ctx.stroke(); ctx.fillStyle = '#fff'; ctx.fillText(n, px, py + 1);
   }
 }
-function drawMap(ctx, w, h, big) {
-  const P = (x, z) => mapP(w, h, x, z); ctx.clearRect(0, 0, w, h); ctx.drawImage(mapCanvas, 0, 0, w, h);
+function drawMap(ctx, w, h, big) { try { drawMap0(ctx, w, h, big); } finally { mapView = null; } }
+function drawMap0(ctx, w, h, big) {
+  mapView = null; ctx.clearRect(0, 0, w, h);
+  if (mapId === 'galleon' && !big) {   // mini-map shows only the deck you are on
+    const L = world.lvlOf(S.me.z), DZ = map.meta.DZ, xa = -0.5, xb = 62.5, za = L * DZ - 11.5, zb = L * DZ + 11.5;
+    const [x0, y0] = mapPFull(nav.m.W, nav.m.H, xa, zb), [x1, y1] = mapPFull(nav.m.W, nav.m.H, xb, za); ctx.drawImage(mapCanvas, x0, y0, x1 - x0, y1 - y0, 0, 0, w, h); mapView = { xa, xb, za, zb };
+    ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(0, 0, w, 15); ctx.fillStyle = '#ffd89a'; ctx.font = 'bold 11px system-ui'; ctx.textAlign = 'left'; ctx.fillText(map.meta.levelNames[L], 6, 11);
+  } else ctx.drawImage(mapCanvas, 0, 0, w, h);
+  const P = (x, z) => mapP(w, h, x, z);
   const dot = (pos, col, r, shape) => { const [px, py] = P(pos[0], pos[1]); ctx.fillStyle = col; ctx.beginPath(); if (shape === 'sq') ctx.rect(px - r, py - r, r * 2, r * 2); else ctx.arc(px, py, r, 0, 7); if (shape === 'ring') { ctx.strokeStyle = col; ctx.lineWidth = Math.max(1.5, r * 0.28); ctx.stroke(); } else ctx.fill(); };
   const k = big ? Math.max(1.6, w / 520) : 1;
   for (const t of S.tasks) if (!t.done) dot(taskPos(t), '#ffd400', 3.5 * k);
@@ -568,8 +628,10 @@ function drawMap(ctx, w, h, big) {
   S.alerts = (S.alerts || []).filter((a) => a.until > Date.now()); for (const a of S.alerts) { dot([a.x, a.z], '#ff2d2d', 7 * k, 'ring'); dot([a.x, a.z], '#ff2d2d', 3 * k); }
   const [mx, my] = P(S.me.x, S.me.z); ctx.fillStyle = '#fff'; ctx.strokeStyle = '#000'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(mx, my, 4.5 * k, 0, 7); ctx.fill(); ctx.stroke();
   if (big) roomLabels(ctx, w, h, Math.max(11, Math.round(w / 62)));
+  if (big && mapId === 'galleon') { ctx.font = `bold ${Math.max(12, Math.round(w / 40))}px system-ui`; ctx.textAlign = 'left'; ctx.fillStyle = '#ffd89a'; map.meta.levelNames.forEach((n, i) => { const [px, py] = mapP(w, h, -1.5, i * map.meta.DZ + 10); ctx.fillText('⚓ ' + n, Math.max(4, px), py); }); }
 }
 function drawMinimap() {
+  mapView = null;
   if (S.phase === 'menu' || $('hud').classList.contains('hidden')) return;
   const mm = $('minimap'); drawMap(mm.getContext('2d'), mm.width, mm.height, false);
   if (!$('fullmap').classList.contains('hidden')) drawMap(sizedCtx($('fullmapCanvas'), 1100, 0.74), ...cssSize($('fullmapCanvas')), true);
@@ -588,6 +650,7 @@ function openAdmin() { S.adminOn = true; $('adminView').classList.remove('hidden
   clearInterval(adminTimer); adminTimer = setInterval(() => { if (dist2(S.me.x, S.me.z, map.consoles.admin[0], map.consoles.admin[1]) > CONST.USE_RANGE + 1 || S.phase !== 'play') return closeAdmin(); net.send({ t: 'admin' }); }, 1000); drawAdmin({ rooms: {} }); }
 function closeAdmin() { S.adminOn = false; clearInterval(adminTimer); $('adminView').classList.add('hidden'); }
 function drawAdmin(m) {
+  mapView = null;
   if (!S.adminOn) return; const cv = $('adminCanvas'); const ctx = sizedCtx(cv, 900, 0.6); const [w, h] = cssSize(cv);
   ctx.clearRect(0, 0, w, h); ctx.globalAlpha = 0.55; ctx.drawImage(mapCanvas, 0, 0, w, h); ctx.globalAlpha = 1; roomLabels(ctx, w, h, Math.max(11, Math.round(w / 62)));
   if (m.off) { $('adminMsg').textContent = 'Admin is offline during this sabotage'; return; }
@@ -618,11 +681,11 @@ function renderLobby(m) {
   const st = $('settings');
   if (!st.dataset.built || st.dataset.host !== String(host)) {
     st.dataset.built = 1; st.dataset.host = String(host);
-    st.innerHTML = SETTING_DEFS.map(([k, label, mn, mx, step]) => `<label>${label}<input data-k="${k}" type="number" min="${mn}" max="${mx}" step="${step}" ${host ? '' : 'disabled'}></label>`).join('')
+    st.innerHTML = `<label>Map<select data-k="map" ${host ? '' : 'disabled'}><option value="skeld">Space Station</option><option value="galleon">Pirate Galleon</option></select></label>` + SETTING_DEFS.map(([k, label, mn, mx, step]) => `<label>${label}<input data-k="${k}" type="number" min="${mn}" max="${mx}" step="${step}" ${host ? '' : 'disabled'}></label>`).join('')
       + `<label>Confirm ejects<input data-k="confirmEjects" type="checkbox" ${host ? '' : 'disabled'}></label><label>Public room<input data-k="public" type="checkbox" ${host ? '' : 'disabled'}></label>`;
-    st.querySelectorAll('input').forEach((inp) => { inp.onchange = () => net.send({ t: 'setting', key: inp.dataset.k, value: inp.type === 'checkbox' ? inp.checked : +inp.value }); });
+    st.querySelectorAll('input,select').forEach((inp) => { inp.onchange = () => net.send({ t: 'setting', key: inp.dataset.k, value: inp.type === 'checkbox' ? inp.checked : inp.tagName === 'SELECT' ? inp.value : +inp.value }); });
   }
-  st.querySelectorAll('input').forEach((inp) => { const v = inp.dataset.k === 'public' ? m.public : m.settings[inp.dataset.k]; if (inp.type === 'checkbox') inp.checked = !!v; else if (document.activeElement !== inp) inp.value = v; });
+  st.querySelectorAll('input,select').forEach((inp) => { if (inp.tagName === 'SELECT') { inp.value = m.settings.map || 'skeld'; return; } const v = inp.dataset.k === 'public' ? m.public : m.settings[inp.dataset.k]; if (inp.type === 'checkbox') inp.checked = !!v; else if (document.activeElement !== inp) inp.value = v; });
   $('btnStart').classList.toggle('hidden', !host); $('btnStartTop').classList.toggle('hidden', !host); $('waitHost').classList.toggle('hidden', host);
 }
 
@@ -656,10 +719,10 @@ function doUse() {
   }
   if (u.kind === 'sab') {
     const kind = u.id;
-    if (kind === 'lights') return openTask('Fix Lights', 'lights', u.pos, {}, () => net.send({ t: 'fix', k: 'lights', s: 'A' }), 'sab', 'A');
-    if (kind === 'comms') return openTask('Fix Comms', 'comms', u.pos, {}, () => net.send({ t: 'fix', k: 'comms', s: 'A' }), 'sab', 'A');
-    if (kind === 'reactor') return openTask('Stabilize Reactor', 'reactor', u.pos, {}, () => {}, 'sab', u.station);
-    if (kind === 'o2') return openTask('Restore Oxygen', 'o2', u.pos, {}, () => net.send({ t: 'fix', k: 'o2', s: u.station }), 'sab', u.station);
+    if (kind === 'lights') return openTask(sabTxt('lights', 3), 'lights', u.pos, {}, () => net.send({ t: 'fix', k: 'lights', s: 'A' }), 'sab', 'A');
+    if (kind === 'comms') return openTask(sabTxt('comms', 3), 'comms', u.pos, {}, () => net.send({ t: 'fix', k: 'comms', s: 'A' }), 'sab', 'A');
+    if (kind === 'reactor') return openTask(sabTxt('reactor', 3), 'reactor', u.pos, {}, () => {}, 'sab', u.station);
+    if (kind === 'o2') return openTask(sabTxt('o2', 3), 'o2', u.pos, {}, () => net.send({ t: 'fix', k: 'o2', s: u.station }), 'sab', u.station);
   }
 }
 function doAbility() {

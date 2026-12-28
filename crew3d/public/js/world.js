@@ -15,8 +15,9 @@ export class World {
     this.cam = new THREE.PerspectiveCamera(55, 1, 0.1, 400);
     this.yaw = 0.0; this.pitch = 0.95; this.dist = 8.5; this.mode = 'tpp'; this.topDist = 10; this.fppPitch = 0; this.shake = 0;
     this.camPos = new THREE.Vector3(); this.camInit = false;
-    this.scene.add(new THREE.HemisphereLight(0xdfe9ff, 0x556070, 1.15));
-    const sun = new THREE.DirectionalLight(0xffffff, 1.0); sun.position.set(30, 60, 20); this.scene.add(sun);
+    this.hemi = new THREE.HemisphereLight(0xdfe9ff, 0x556070, 1.15); this.scene.add(this.hemi);
+    const sun = new THREE.DirectionalLight(0xffffff, 1.0); sun.position.set(30, 60, 20); this.scene.add(sun); this.sun = sun;
+    this.deck = null; this.ship = null; this.activeLvl = 0;
     this.addStars();
     this.markers = new Map();
     this.props = new THREE.Group(); this.scene.add(this.props);
@@ -33,6 +34,22 @@ export class World {
   }
   setQuality(q) { this.quality = q; localStorage.setItem('crew3d.quality', q); this.applyQuality(); }
   cycleMode() { this.mode = this.mode === 'tpp' ? 'fpp' : 'tpp'; this.camInit = false; return this.mode; }
+  // ---------- multi-deck maps: nav z -> stacked world position ----------
+  lvlOf(z) { return this.deck ? Math.max(0, Math.min(this.deck.levelY.length - 1, Math.round(z / this.deck.DZ))) : 0; }
+  toWorld(x, z) { if (!this.deck) return [x, 0, z]; const l = this.lvlOf(z); return [x, this.deck.levelY[l], z - l * this.deck.DZ]; }
+  place(o, x, z, yo = 0) { const [wx, wy, wz] = this.toWorld(x, z); o.position.set(wx, wy + yo, wz); return o; }
+  setActive(l, lobby = false) {
+    if (!this.ship) return; if (l === this.activeLvl && lobby === this.lobbyView) return; this.activeLvl = l; this.lobbyView = lobby; this.ship.setActive(l, lobby);
+    for (const arr of this.markers.values()) for (const g of arr) g.visible = lobby || g.userData.lvl === l;
+  }
+  clearMap() {
+    if (this.mapRoot) { this.scene.remove(this.mapRoot); this.disposeTree(this.mapRoot); this.mapRoot = null; }
+    for (const c of [...this.props.children]) { this.props.remove(c); this.disposeTree(c); }
+    for (const arr of this.markers.values()) for (const m of arr) { this.scene.remove(m); this.disposeTree(m); } this.markers.clear();
+    for (const [, d] of this.doorMeshes) { if (d.parent) d.parent.remove(d); } this.doorMeshes.clear();
+    if (this.ship) { this.ship.dispose(); this.ship = null; }
+    this.deck = null; this.activeLvl = 0; this.lobbyView = false; this.hemi.intensity = 1.15; this.sun.intensity = 1.0; this.scene.background.set(0x02040a);
+  }
   resize() {
     const w = innerWidth, h = innerHeight; this.r.setSize(w, h, false);
     this.cam.aspect = w / h; this.cam.updateProjectionMatrix();
@@ -67,6 +84,7 @@ export class World {
 
   // ---------- static props ----------
   addVentProps(vents) {
+    if (this.ship) return this.ship.addVents(vents);
     const mat = new THREE.MeshLambertMaterial({ color: 0x15171c }), bar = new THREE.MeshLambertMaterial({ color: 0x555b66 });
     for (const v of vents) {
       const g = new THREE.Group(); g.position.set(v.pos[0], 0.03, v.pos[1]);
@@ -76,6 +94,7 @@ export class World {
     }
   }
   addButtonProp(pos) {
+    if (this.ship) return this.ship.addBell(pos);
     const g = new THREE.Group(); g.position.set(pos[0], 0, pos[1]);
     const base = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.5, 0.12, 20), new THREE.MeshLambertMaterial({ color: 0x444a55 }));
     const btn = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.32, 0.18, 20), new THREE.MeshLambertMaterial({ color: 0xd62828, emissive: 0x550000 }));
@@ -95,7 +114,7 @@ export class World {
     for (const m of this.markers.get(key) || []) { this.scene.remove(m); this.disposeTree(m); }
     const arr = [];
     for (const p of list) {
-      const g = new THREE.Group(); g.position.set(p[0], 0, p[1]);
+      const g = new THREE.Group(); this.place(g, p[0], p[1]); g.userData.lvl = this.lvlOf(p[1]); g.visible = !this.ship || g.userData.lvl === this.activeLvl || this.lobbyView;
       const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 3.2, 14, 1, true),
         new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthWrite: false, fog: false }));
       beam.position.y = 1.6;
@@ -180,12 +199,13 @@ export class World {
 
   // ---------- camera / fog ----------
   updateCamera(tx, tz, dt) {
-    const target = new THREE.Vector3(tx, 0.7, tz);
+    const [wx, wy, wz] = this.toWorld(tx, tz); tx = wx; tz = wz;
+    const target = new THREE.Vector3(tx, wy + 0.7, tz);
     let want;
     if (this.mode === 'fpp') {
       const cp = Math.cos(this.fppPitch);
-      this.cam.position.set(tx, 0.85, tz);
-      this.cam.lookAt(tx - Math.sin(this.yaw) * cp, 0.85 + Math.sin(this.fppPitch), tz - Math.cos(this.yaw) * cp);
+      this.cam.position.set(tx, wy + 0.85, tz);
+      this.cam.lookAt(tx - Math.sin(this.yaw) * cp, wy + 0.85 + Math.sin(this.fppPitch), tz - Math.cos(this.yaw) * cp);
       this.camPos.copy(this.cam.position); this.camInit = true; this.applyShake(dt); return;
     }
     const pitch = this.mode === 'top' ? 1.5 : this.pitch, dist = this.mode === 'top' ? this.topDist : this.dist;
@@ -250,11 +270,13 @@ export class World {
 
   // ---------- doors ----------
   buildDoors(doors) {
+    if (this.ship) { this.ship.buildDoors(doors); for (const [id, m] of this.ship.doorMeshes) this.doorMeshes.set(id, m); return; }
     const mat = new THREE.MeshLambertMaterial({ color: 0xb71c1c, emissive: 0x330000, transparent: true, opacity: 0.88, side: THREE.DoubleSide });
     for (const d of doors) { const m = new THREE.Mesh(new THREE.BoxGeometry(d.rect[2] * 2, 1.5, d.rect[3] * 2), mat); m.position.set(d.rect[0], -0.8, d.rect[1]); m.visible = false; m.userData.t = 0; m.userData.closed = false; this.scene.add(m); this.doorMeshes.set(d.id, m); }
   }
   setDoors(closed) { const set = new Set(closed); for (const [id, m] of this.doorMeshes) { m.userData.closed = set.has(id); if (m.userData.closed) m.visible = true; } }
-  addConsole(pos, color) {
+  addConsole(pos, color, kind) {
+    if (this.ship) return kind === 'cams' ? this.ship.addSpyglass(pos) : this.ship.addMapStand(pos);
     const g = new THREE.Group(); g.position.set(pos[0], 0, pos[1]);
     const base = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.7, 0.5), new THREE.MeshLambertMaterial({ color: 0x37414f })); base.position.y = 0.35;
     const scr = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.45, 0.05), new THREE.MeshBasicMaterial({ color })); scr.position.set(0, 0.95, 0.1); scr.rotation.x = -0.3;
@@ -263,38 +285,40 @@ export class World {
 
   // ---------- effects ----------
   burst(x, z, colorHex, n = 26) {
+    const [bx, by, bz] = this.toWorld(x, z); x = bx; z = bz;
     for (let i = 0; i < n; i++) {
       const m = new THREE.Mesh(new THREE.SphereGeometry(0.06 + Math.random() * 0.05, 6, 6), new THREE.MeshBasicMaterial({ color: i % 3 ? colorHex : 0xff2a2a, transparent: true, fog: false }));
-      m.position.set(x, 0.5, z); const a = Math.random() * 6.28, s = 1.5 + Math.random() * 3;
-      m.userData = { vx: Math.cos(a) * s, vy: 2 + Math.random() * 3, vz: Math.sin(a) * s, life: 0.7 + Math.random() * 0.3 }; this.scene.add(m); this.fx.push(m);
+      m.position.set(x, by + 0.5, z); const a = Math.random() * 6.28, s = 1.5 + Math.random() * 3;
+      m.userData = { floor: by, vx: Math.cos(a) * s, vy: 2 + Math.random() * 3, vz: Math.sin(a) * s, life: 0.7 + Math.random() * 0.3 }; this.scene.add(m); this.fx.push(m);
     }
     this.shake = Math.max(this.shake, 0.35);
   }
   updateFx(dt, t) {
     for (let i = this.fx.length - 1; i >= 0; i--) {
       const m = this.fx[i], u = m.userData; u.life -= dt; u.vy -= 9 * dt;
-      m.position.x += u.vx * dt; m.position.y = Math.max(0.05, m.position.y + u.vy * dt); m.position.z += u.vz * dt; m.material.opacity = Math.max(0, u.life * 1.5);
+      m.position.x += u.vx * dt; m.position.y = Math.max((u.floor || 0) + 0.05, m.position.y + u.vy * dt); m.position.z += u.vz * dt; m.material.opacity = Math.max(0, u.life * 1.5);
       if (u.life <= 0) { this.scene.remove(m); m.material.dispose(); m.geometry.dispose(); this.fx.splice(i, 1); }
     }
     for (const [, d] of this.doorMeshes) {
       const u = d.userData, goal = u.closed ? 1 : 0; u.t += (goal - u.t) * Math.min(1, dt * 9);
-      d.position.y = -0.8 + 1.55 * u.t; if (!u.closed && u.t < 0.02) d.visible = false;
+      d.position.y = (u.y0 ?? -0.8) + (u.rise ?? 1.55) * u.t; if (!u.closed && u.t < 0.02) d.visible = false;
     }
   }
 
   // ---------- security camera feeds ----------
   renderCams(rects, cams) {
-    const r = this.r, fog = this.scene.fog, n = fog.near, f = fog.far; fog.near = 1e4; fog.far = 2e4;
+    const keepL = this.activeLvl, keepLobby = this.lobbyView; const r = this.r, fog = this.scene.fog, n = fog.near, f = fog.far; fog.near = 1e4; fog.far = 2e4;
     const H = r.domElement.clientHeight; r.setScissorTest(true); r.autoClear = true;
     r.setClearColor(0x000000, 1); r.setViewport(0, 0, r.domElement.clientWidth, H); r.setScissor(0, 0, r.domElement.clientWidth, H); r.clear();
     if (!this.feedCam) this.feedCam = new THREE.PerspectiveCamera(55, 1, 0.1, 200);
     rects.forEach((rc, i) => {
       if (!cams[i]) return; const [px, pz] = cams[i].pos;
       this.feedCam.aspect = rc.width / rc.height; this.feedCam.updateProjectionMatrix();
-      this.feedCam.position.set(px, 9.5, pz + 4.5); this.feedCam.lookAt(px, 0, pz);
+      const [wx, wy, wz] = this.toWorld(px, pz); if (this.ship) this.setActive(this.lvlOf(pz), false);
+      this.feedCam.position.set(wx, wy + 9.5, wz + 4.5); this.feedCam.lookAt(wx, wy, wz);
       const y = H - rc.bottom; r.setViewport(rc.left, y, rc.width, rc.height); r.setScissor(rc.left, y, rc.width, rc.height); r.render(this.scene, this.feedCam);
     });
-    r.setScissorTest(false); r.setViewport(0, 0, r.domElement.clientWidth, H); fog.near = n; fog.far = f;
+    r.setScissorTest(false); r.setViewport(0, 0, r.domElement.clientWidth, H); fog.near = n; fog.far = f; if (this.ship) this.setActive(keepL, keepLobby);
   }
   render() { this.r.render(this.scene, this.cam); }
 }

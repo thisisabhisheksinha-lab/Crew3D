@@ -12,8 +12,8 @@ import { Room } from './game.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(__dirname, '..');
-const mapData = JSON.parse(fs.readFileSync(path.join(root, 'public/assets/mapdata.json'), 'utf8'));
-const nav = new Nav(mapData);
+const loadMap = (f) => { const data = JSON.parse(fs.readFileSync(path.join(root, 'public/assets', f), 'utf8')); return { data, nav: new Nav(data) }; };
+const MAPS = { skeld: loadMap('mapdata.json'), galleon: loadMap('galleon.json') };
 const PORT = process.env.PORT || 3000;
 
 const app = express();
@@ -76,7 +76,7 @@ wss.on('connection', (ws, req) => {
         if (m.t === 'create') {
           if (rooms.size > 300) return err('Server is busy, try again later.');
           const code = newCode();
-          r = new Room(code, nav, mapData, (rm) => rooms.delete(rm.code));
+          r = new Room(code, MAPS, (rm) => rooms.delete(rm.code));
           r.applySettings(m.settings);
           rooms.set(code, r);
         } else {
@@ -88,7 +88,7 @@ wss.on('connection', (ws, req) => {
         room = r; me = res.p;
         if (m.t === 'create' && m.practice) { r.setupPractice(m.practice); }
         const peers = m.t === 'create' && m.practice ? [] : room.list.filter((q) => q.id !== me.id && !q.bot).map((q) => q.id);
-        ws.send(JSON.stringify({ t: 'joined', id: me.id, code: room.code, token: me.token, peers, x: me.x, z: me.z }));
+        ws.send(JSON.stringify({ t: 'joined', map: room.mapId, id: me.id, code: room.code, token: me.token, peers, x: me.x, z: me.z }));
         room.broadcast(room.lobbyMsg());
         if (m.t === 'create' && m.practice) { r.settings.tasks = Math.min(r.settings.tasks, 6); r.start(me); }
       }
@@ -113,6 +113,7 @@ wss.on('connection', (ws, req) => {
       case 'vote': room.onVote(me, m.target); break;
       case 'cosmetic': room.setCosmetic(me, m.hat, m.pet); break;
       case 'kick': room.kick(me, m.id); break;
+      case 'portal': room.onPortal(me, m.id); break;
       case 'doors': room.onDoors(me, m.room); break;
       case 'cams': room.onCams(me, !!m.on); break;
       case 'admin': room.onAdmin(me); break;

@@ -92,3 +92,12 @@ Run the rules test with `node test/sim.mjs`.
 
 ## v4.4
 - Practice mode: menu button "Practice solo (with bots)". Pick Crewmate / Impostor / Random; 4 wandering bots, hints on screen, the game never ends, bots vote skip in meetings. No voice in practice.
+
+## v5.0 - Pirate Galleon (second map)
+- New map: a multi-deck pirate ship built entirely in code (no model file): Hold, Gun Deck, Main Deck, Quarterdeck and Crow's Nest, 13 rooms,
+  black sails, skull flag, masts, cannons, rigging, night sea. Same rules as the station map.
+- Pick the map in the lobby (host) or in the pre-create game settings ("Map"). Decks are linked by stairs/ladders: walk onto the glowing pad.
+- Pirate tasks (Load the Cannons, Copy the Treasure Map, Trim the Sails, Aim the Cannons, Ring the Ship's Bells, Mend the Rigging, ...).
+- Sabotages are re-themed: lanterns out, signal flags torn, powder fuse lit, ship flooding. Hatch grates are the vents.
+- Mini-map shows the deck you are on; the full map shows all decks.
+- Files: shared/galleon_shape.js (layout), scripts/build_galleon.mjs (rebuilds public/assets/galleon.json), public/js/galleon.js (3D builder).

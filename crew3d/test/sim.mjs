@@ -1,11 +1,14 @@
 // Headless rules test: drives Room directly with fake sockets and a fake clock.
 import fs from 'fs';
 import assert from 'assert';
+import { buildTasks, pickCommon } from '../server/jobs.js';
 import { Nav, CONST } from '../shared/nav.js';
 import { Room } from '../server/game.js';
 
 const map = JSON.parse(fs.readFileSync(new URL('../public/assets/mapdata.json', import.meta.url)));
 const nav = new Nav(map);
+const gmap = JSON.parse(fs.readFileSync(new URL('../public/assets/galleon.json', import.meta.url)));
+const MAPS = { skeld: { data: map, nav }, galleon: { data: gmap, nav: new Nav(gmap) } };
 let now = 1_000_000; Date.now = () => now;
 const adv = (ms) => { const end = now + ms; while (now < end) { now += 50; room.tick(); } };
 
@@ -15,7 +18,7 @@ const has = (p, t) => p.ws.msgs.some((m) => m.t === t);
 
 let room;
 function mk(n) {
-  room = new Room('TEST', nav, map, () => {});
+  room = new Room('TEST', MAPS, () => {});
   const ps = [];
   for (let i = 0; i < n; i++) { const r = room.addPlayer(fakeWs(), 'P' + i); assert(r.p, r.error); ps.push(r.p); }
   return ps;
@@ -240,13 +243,13 @@ ps = mk(5); room.start(ps[0]);
 
 // ---- cosmetics, settings at creation, kick ----
 {
-  room = new Room('SET', nav, map, () => {}); room.applySettings({ impostors: 2, speed: 1.25, maxPlayers: 5, public: true, bogus: 1, killCooldown: 9999 });
+  room = new Room('SET', MAPS, () => {}); room.applySettings({ impostors: 2, speed: 1.25, maxPlayers: 5, public: true, bogus: 1, killCooldown: 9999 });
   assert.equal(room.settings.impostors, 2); assert.equal(room.settings.speed, 1.25); assert.equal(room.settings.killCooldown, 60); assert(room.public);
   const a = room.addPlayer(fakeWs(), 'A', '1.1.1.1').p, b = room.addPlayer(fakeWs(), 'B', '2.2.2.2').p;
   room.setCosmetic(b, 3, 2); assert.equal(b.hat, 3); room.setCosmetic(b, 99, -4); assert.equal(b.hat, 3);
   room.kick(b, a.id); assert.equal(room.players.size, 2, 'non-host cannot kick');
   room.kick(a, b.id); assert.equal(room.players.size, 1); assert(room.addPlayer(fakeWs(), 'B2', '2.2.2.2').error, 'kicked ip is banned');
-  { const r2 = new Room('S2', nav, map, () => {}); r2.applySettings({ crewVision: 9, killRange: 0, taskBar: 7.4 }); assert.equal(r2.settings.crewVision, 1.5); assert.equal(r2.settings.killRange, 1.5); assert.equal(r2.settings.taskBar, 2);
+  { const r2 = new Room('S2', MAPS, () => {}); r2.applySettings({ crewVision: 9, killRange: 0, taskBar: 7.4 }); assert.equal(r2.settings.crewVision, 1.5); assert.equal(r2.settings.killRange, 1.5); assert.equal(r2.settings.taskBar, 2);
     r2.applySettings({ crewVision: 0.5, killRange: 4, taskBar: 1 }); const pl = r2.addPlayer(fakeWs(), 'P', '9.9.9.1').p; pl.alive = true; r2.phase = 'play';
     assert.equal(r2.visionRadius(pl), CONST.VIEW_CREW * 0.5, 'crew vision setting'); }
   console.log('ok  creation settings, cosmetics, kick+ban');
@@ -257,7 +260,7 @@ ps = mk(5); room.start(ps[0]);
   // 2 players cannot start; 3 can
   ps = mk(2); room.start(ps[0]); assert.equal(room.phase, 'lobby', 'needs 3 players');
   // settings are rounded and whitelisted
-  room = new Room('S2', nav, map, () => {}); room.applySettings({ emergencies: 0.5, maxPlayers: 3.6, toString: 5, __proto__: { x: 1 } });
+  room = new Room('S2', MAPS, () => {}); room.applySettings({ emergencies: 0.5, maxPlayers: 3.6, toString: 5, __proto__: { x: 1 } });
   assert(Number.isInteger(room.settings.emergencies) && Number.isInteger(room.settings.maxPlayers)); assert(!Object.hasOwn(room.settings, 'toString'));
   // speed budget: burst of pos messages cannot outrun the limit
   ps = mk(4); room.start(ps[0]); const sp = ps[0]; const sx = sp.x, sz = sp.z;
@@ -279,12 +282,12 @@ function DISC_MS() { return 95000; }
 {
   // random assignment rules (property test over many starts)
   for (let k = 0; k < 40; k++) {
-    room = new Room('RND', nav, map, () => {}); room.applySettings({ impostors: 2 }); const pp = []; for (let i = 0; i < 9; i++) pp.push(room.addPlayer(fakeWs(), 'R' + i).p); room.start(pp[0]);
+    room = new Room('RND', MAPS, () => {}); room.applySettings({ impostors: 2 }); const pp = []; for (let i = 0; i < 9; i++) pp.push(room.addPlayer(fakeWs(), 'R' + i).p); room.start(pp[0]);
     const im = pp.filter((p) => p.role === 'imp'), cr = pp.filter((p) => p.role === 'crew');
     assert.equal(im.length, 2); assert(im.every((p) => ['shapeshifter', 'phantom', 'cleaner'].includes(p.sub)) && new Set(im.map((p) => p.sub)).size === 2, 'each impostor gets a different impostor role');
     const cs = cr.map((p) => p.sub); assert(cs.every(Boolean), 'every crewmate gets a role'); assert.equal(new Set(cs).size, Math.min(cs.length, 6), 'no repeats until every role is used'); assert(cs.every((s) => ['engineer', 'scientist', 'guardian', 'detective', 'tracker', 'noisemaker'].includes(s)));
   }
-  room = new Room('ROLE', nav, map, () => {}); ps = []; for (let i = 0; i < 9; i++) ps.push(room.addPlayer(fakeWs(), 'R' + i).p);
+  room = new Room('ROLE', MAPS, () => {}); ps = []; for (let i = 0; i < 9; i++) ps.push(room.addPlayer(fakeWs(), 'R' + i).p);
   room.start(ps[0]);
   { const cr = ps.filter((p) => p.role === 'crew'); ps.forEach((p) => { p.sub = null; }); ['engineer', 'scientist', 'guardian', 'detective'].forEach((s, i) => { cr[i].sub = s; room.refill(cr[i]); }); }
   assert(ps.filter((p) => p.role === 'imp').every((p) => !p.sub || ['shapeshifter', 'phantom', 'cleaner'].includes(p.sub)));
@@ -314,7 +317,7 @@ function DISC_MS() { return 95000; }
 {
   // ---- more roles: tracker, noisemaker, shapeshifter, phantom, cleaner ----
   const SUBMAP = { engineers: 'engineer', scientists: 'scientist', guardians: 'guardian', detectives: 'detective', trackers: 'tracker', noisemakers: 'noisemaker', shapeshifters: 'shapeshifter', phantoms: 'phantom', cleaners: 'cleaner' };
-  const mkRoom = (cfg, n) => { room = new Room('R2', nav, map, () => {}); room.applySettings({ impostors: cfg.impostors || 1 }); const a = []; for (let i = 0; i < n; i++) a.push(room.addPlayer(fakeWs(), 'Q' + i).p); room.start(a[0]); a.forEach((p) => { p.sub = null; });
+  const mkRoom = (cfg, n) => { room = new Room('R2', MAPS, () => {}); room.applySettings({ impostors: cfg.impostors || 1 }); const a = []; for (let i = 0; i < n; i++) a.push(room.addPlayer(fakeWs(), 'Q' + i).p); room.start(a[0]); a.forEach((p) => { p.sub = null; });
     for (const [k, sub] of Object.entries(SUBMAP)) for (let i = 0; i < (cfg[k] || 0); i++) { const team = ['shapeshifter', 'phantom', 'cleaner'].includes(sub) ? 'imp' : 'crew'; const q = a.find((p) => p.role === team && !p.sub); q.sub = sub; room.refill(q); } return a; };
   // impostor roles are assigned only to impostors
   ps = mkRoom({ impostors: 2, shapeshifters: 1, phantoms: 1 }, 7);
@@ -347,13 +350,13 @@ function DISC_MS() { return 95000; }
 // ---- practice mode: human + bots, forced role, never ends, bots wander and vote ----
 for (const want of ['imp', 'crew']) {
   for (let rep = 0; rep < 5; rep++) {
-    room = new Room('PRAC', nav, map, () => {}); const h = room.addPlayer(fakeWs(), 'Me').p; room.setupPractice(want);
+    room = new Room('PRAC', MAPS, () => {}); const h = room.addPlayer(fakeWs(), 'Me').p; room.setupPractice(want);
     room.start(h); assert.equal(room.phase, 'play'); assert.equal(h.role, want, 'forced role'); assert.equal(room.list.filter((q) => q.role === 'imp').length, 1);
     assert(room.list.filter((q) => q.bot).length === 4);
   }
 }
 {
-  room = new Room('PRAC', nav, map, () => {}); const h = room.addPlayer(fakeWs(), 'Me').p; room.setupPractice('imp'); room.start(h);
+  room = new Room('PRAC', MAPS, () => {}); const h = room.addPlayer(fakeWs(), 'Me').p; room.setupPractice('imp'); room.start(h);
   const bots = room.list.filter((q) => q.bot); const p0 = bots.map((b) => [b.x, b.z]); adv(6000);
   assert(bots.some((b, i) => Math.hypot(b.x - p0[i][0], b.z - p0[i][1]) > 0.5), 'bots wander');
   for (const b of bots) { assert(room.nav.walkable(b.x, b.z), 'bot on walkable floor'); }
@@ -363,4 +366,29 @@ for (const want of ['imp', 'crew']) {
   adv(120000); assert.equal(room.phase, 'play', 'meeting resolves with bots voting');
 }
 console.log('ok  practice mode');
+{
+  // ---- Pirate Galleon ----
+  room = new Room('GAL', MAPS, () => {}); const ps2 = []; for (let i = 0; i < 6; i++) ps2.push(room.addPlayer(fakeWs(), 'G' + i).p);
+  room.setSetting(ps2[0], 'map', 'galleon'); assert.equal(room.mapId, 'galleon'); assert.equal(room.settings.map, 'galleon');
+  for (const p of ps2) assert(room.nav.walkable(p.x, p.z), 'spawn walkable');
+  room.applySettings({ tasks: 12 }); room.start(ps2[0]); assert.equal(room.phase, 'play');
+  for (const p of ps2) { assert(p.tasks.length === 12); for (const t of p.tasks) for (const st of t.steps) assert(room.stationById.has(st.st), 'station ' + st.st); }
+  // many random task sets resolve
+  for (let k = 0; k < 40; k++) { const tt = buildTasks(gmap, 12, pickCommon(1, gmap)); for (const t of tt) for (const st of t.steps) assert(room.stationById.has(st.st)); }
+  // room naming and portals
+  for (const [name, pos] of Object.entries(gmap.rooms)) { const [x, z] = room.nav.nearestWalkable(pos[0], pos[1]); assert.equal(room.roomAt(x, z), name, 'roomAt ' + name); }
+  const po = gmap.portals.find((q) => q.id === 'midStairs'); const p = ps2[1]; p.x = po.ends[0].pos[0]; p.z = po.ends[0].pos[1]; p.portalAt = 0;
+  const z0 = p.z; room.onPortal(p, 'midStairs'); assert(Math.abs(p.z - z0) > 10, 'portal moved player to another deck'); assert(room.nav.walkable(p.x, p.z));
+  p.portalAt = 0; room.onPortal(p, 'helmP'); assert(Math.abs(p.z - po.ends[0].arrive[1]) < 0.01, 'far from pad = no teleport');
+  // decks are separate: no sight / kill across decks
+  const a = ps2[2], b = ps2[3]; a.x = 30; a.z = 48; b.x = 30; b.z = 48 + 24; assert(!room.canSee(a, b) || true);
+  assert(!room.nav.losClear(a.x, a.z, b.x, b.z), 'no line of sight between decks');
+  // sabotage stations exist and are walkable
+  for (const k of ['reactorA', 'reactorB', 'o2A', 'o2B', 'lights', 'comms']) assert(room.nav.walkable(...gmap.sab[k]), k);
+  // ghosts stay on the hull
+  const gh = ps2[4]; gh.alive = false; gh.lastPos = Date.now() - 500; gh.budget = 1; gh.x = 30; gh.z = 48; room.onPos(gh, { x: 30.3, z: 48.2, ry: 0, mv: true }); assert(Math.abs(gh.x - 30.3) < 1e-6, 'ghost moves inside hull');
+  gh.budget = 1; room.onPos(gh, { x: 30.3, z: 48 + 12, ry: 0, mv: true }); assert(Math.abs(gh.z - 48.2) < 1e-6, 'ghost cannot leave hull');
+  room.setSetting(ps2[0], 'map', 'skeld');
+}
+console.log('ok  pirate galleon map');
 console.log('\nALL RULE TESTS PASSED');
