@@ -199,7 +199,7 @@ export class World {
 
   // ---------- camera / fog ----------
   updateCamera(tx, tz, dt) {
-    const [wx, wy, wz] = this.toWorld(tx, tz); this.zBase = this.deck ? tz - wz : 0; tx = wx; tz = wz;
+    const [wx, wy, wz] = this.camWorld || this.toWorld(tx, tz); this.zBase = this.camWorld ? 0 : this.deck ? tz - wz : 0; tx = wx; tz = wz;
     const target = new THREE.Vector3(tx, wy + 0.7, tz);
     let want;
     if (this.mode === 'fpp') {

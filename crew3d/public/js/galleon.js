@@ -263,16 +263,6 @@ export function buildGalleon(world, map, nav) {
       const n = Math.floor(rise / 0.34); for (let i = 1; i <= n; i++) { const t = i * 0.34 / (rise + 0.85); const x = lerp(ax, bx, t), z = lerp(az, bz, t); rod(B, 'wood', x + nx * wd, i * 0.34, z + nz * wd, x - nx * wd, i * 0.34, z - nz * wd, 0.022, 0.022, 5); }
     }
   }
-  // glowing pads + arrows
-  const arrowUp = TX.toTex(TX.arrowCanvas(true)), arrowDn = TX.toTex(TX.arrowCanvas(false)); const padMeshes = [];
-  for (const p of portals) for (const en of p.e) {
-    const goingUp = en === p.lo; const g = new THREE.Group(); g.position.set(en.x, 0.04, en.z);
-    const ring = new THREE.Mesh(new THREE.RingGeometry(0.5, 0.68, 28), new THREE.MeshBasicMaterial({ color: 0xffb84a, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false })); ring.rotation.x = -Math.PI / 2;
-    const disc = new THREE.Mesh(new THREE.CircleGeometry(0.5, 24), new THREE.MeshBasicMaterial({ color: 0xffb84a, transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false })); disc.rotation.x = -Math.PI / 2;
-    const arrow = new THREE.Sprite(new THREE.SpriteMaterial({ map: goingUp ? arrowUp : arrowDn, transparent: true, depthWrite: false })); arrow.scale.set(0.7, 0.7, 1); arrow.position.y = 1.15; arrow.userData.base = 1.15;
-    g.add(ring, disc, arrow); levels[en.L].add(g); padMeshes.push(arrow);
-  }
-
   // ---------------- batches -> meshes ----------------
   for (let l = 0; l < LVL_N; l++) batches[l].build(mats, levels[l]);
 
@@ -393,7 +383,6 @@ export function buildGalleon(world, map, nav) {
   function update(t, fx, fz) {
     nrm.offset.set(t * 0.004, t * 0.006); 
     for (const f of flags) { const pos = f.geometry.attributes.position, b = f.userData.base, w = f.userData.w; for (let i = 0; i < pos.count; i++) { const x = b[i * 3], k = x / w; pos.setZ(i, Math.sin(x * 1.5 - t * 4.2 + b[i * 3 + 1]) * 0.35 * k + Math.sin(x * 0.7 - t * 2.1) * 0.15 * k); pos.setY(i, b[i * 3 + 1] + Math.sin(x * 1.1 - t * 3.3) * 0.08 * k); } pos.needsUpdate = true; }
-    for (const a of padMeshes) a.position.y = a.userData.base + Math.sin(t * 3 + a.parent.position.x) * 0.1;
     const alvl = lobby ? -1 : active;
     for (const r of roofs) {
       const want = 1; void alvl;

@@ -380,8 +380,28 @@ function inputDir() {
   x += S.joy.x; y += S.joy.y; const l = Math.hypot(x, y); if (l > 1) { x /= l; y /= l; } return [x, y];
 }
 const overlayOpen = () => S.taskOpen || S.camsOn || S.adminOn || !$('sabMenu').classList.contains('hidden');
-const canMove = () => (S.phase === 'lobby' || S.phase === 'play') && !overlayOpen() && !S.inVent;
+const canMove = () => (S.phase === 'lobby' || S.phase === 'play') && !overlayOpen() && !S.inVent && !S.climb;
 
+// ---------- climbing stairs and ladders between decks ----------
+function portalInfo(po) {
+  if (po._i) return po._i; const DZ = map.meta.DZ, e = po.ends.map((en) => { const l = world.lvlOf(en.pos[1]); return { l, x: en.pos[0], z: en.pos[1] - l * DZ }; });
+  return (po._i = { stairs: Math.hypot(e[0].x - e[1].x, e[0].z - e[1].z) >= 2.2, up: [e[0].l > e[1].l ? 0 : 1] });
+}
+function startClimb(po, i) {
+  if (S.climb) return; const en = po.ends[i], oth = po.ends[1 - i], info = portalInfo(po);
+  const A = world.toWorld(S.me.x, S.me.z), B = world.toWorld(oth.pos[0], oth.pos[1]), C = world.toWorld(en.arrive[0], en.arrive[1]);
+  const lenAB = Math.hypot(B[0] - A[0], B[1] - A[1], B[2] - A[2]), lenBC = Math.hypot(C[0] - B[0], C[2] - B[2]);
+  const d1 = info.stairs ? Math.max(0.9, lenAB / 3.4) : Math.max(1.1, Math.abs(B[1] - A[1]) / 3.0), d2 = Math.max(0.25, lenBC / 3.4);
+  S.climb = { t0: performance.now() / 1000, A, B, C, d1, d2, po, i, stairs: info.stairs, lvA: world.lvlOf(S.me.z), lvB: world.lvlOf(en.arrive[1]), ry: Math.atan2(B[0] - A[0], B[2] - A[2]) };
+  sfx.click();
+}
+function climbPos() {
+  const c = S.climb, t = performance.now() / 1000 - c.t0; let P, moving = true;
+  if (t < c.d1) { const u = t / c.d1, e = c.stairs ? u : u * u * (3 - 2 * u); P = c.A.map((a, k) => a + (c.B[k] - a) * e); if (!c.stairs) P[0] += Math.sin(t * 9) * 0.02; }
+  else if (t < c.d1 + c.d2) { const u = (t - c.d1) / c.d2; P = c.B.map((b, k) => b + (c.C[k] - b) * u); }
+  else return null;
+  return { P, lvl: t < c.d1 * 0.55 ? c.lvA : c.lvB, moving, t };
+}
 function updateLocal(dt, now) {
   const me = S.players.get(S.id); let moving = false; const fpp = world.mode === 'fpp';
   if (canMove()) {
@@ -398,19 +418,22 @@ function updateLocal(dt, now) {
     if (fpp) S.me.ry = world.yaw + Math.PI;
   }
   S.me.mv = moving; if (moving) sfx.step(now);
-  if (world.ship && canMove() && now > (S.portalLock || 0) && (S.phase === 'play' || S.phase === 'lobby')) {
-    for (const po of map.portals) for (const en of po.ends) if (dist2(S.me.x, S.me.z, en.pos[0], en.pos[1]) < 0.8) {
-      net.send({ t: 'portal', id: po.id }); S.portalLock = now + 1.1; S.me.x = en.arrive[0]; S.me.z = en.arrive[1]; world.camInit = false; fadeFlash(); sfx.click(); S.lastSend = 0; break;
-    }
+  if (world.ship && canMove() && !S.climb && (S.phase === 'play' || S.phase === 'lobby')) {   // walking onto a staircase climbs it
+    for (const po of map.portals) { if (!portalInfo(po).stairs) continue; for (let i = 0; i < 2; i++) if (dist2(S.me.x, S.me.z, po.ends[i].pos[0], po.ends[i].pos[1]) < 0.85) { startClimb(po, i); break; } }
   }
   if (canMove() && (now - S.lastSend > 0.066) && (moving || now - S.lastSend > 0.6 || S.lastSent.x !== S.me.x)) {
     net.send({ t: 'pos', x: +S.me.x.toFixed(3), z: +S.me.z.toFixed(3), ry: +S.me.ry.toFixed(2), mv: moving ? 1 : 0 });
     S.lastSend = now; S.lastSent.x = S.me.x; S.lastSent.z = S.me.z;
   }
+  if (S.climb) {
+    const cp = climbPos(); world.indoor = 0;
+    if (!cp) { const c = S.climb; S.climb = null; world.camWorld = null; S.me.x = c.po.ends[c.i].arrive[0]; S.me.z = c.po.ends[c.i].arrive[1]; net.send({ t: 'portal', id: c.po.id }); S.lastSend = 0; }
+    else { world.camWorld = cp.P; S.climbLvl = cp.lvl; S.me.ry = S.climb.ry; }
+  }
   if (me && me.mesh) {
-    me.mesh.visible = !fpp; placeMesh(me.mesh, S.me.x, S.me.z);
+    me.mesh.visible = !fpp; if (S.climb && world.camWorld) { const cp2 = world.camWorld; me.mesh.position.set(cp2[0], cp2[1], cp2[2]); me.mesh.userData.nx = S.me.x; me.mesh.userData.nz = S.me.z; } else placeMesh(me.mesh, S.me.x, S.me.z);
     let d = S.me.ry - me.mesh.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); me.mesh.rotation.y += d * Math.min(1, dt * 14);
-    world.animateCrew(me.mesh, moving, now);
+    world.animateCrew(me.mesh, moving || !!S.climb, now);
     if (S.cloaked && S.alive && !S.inVent) { me.ventFaded = true; fadeMesh(me.mesh, true); }
     else if (S.inVent && S.alive) { me.ventFaded = true; me.mesh.traverse((o) => { if (o.isMesh && o.material && o.material.opacity !== undefined && !o.material.userData.keep) { o.material.transparent = true; o.material.opacity = 0.35; } }); }
     else if (me.ventFaded && S.alive) { me.ventFaded = false; me.mesh.traverse((o) => { if (o.isMesh && o.material && !o.material.userData.keep) { o.material.transparent = false; o.material.opacity = 1; } }); }
@@ -443,7 +466,7 @@ function loop() {
   } else {
     updateLocal(dt, clockT); updateRemotes(dt, clockT);
     updateSpecName(); updateHint(clockT);
-    { const sp = specTarget(); const fx = sp ? sp.cx : S.me.x, fz = sp ? sp.cz : S.me.z; if (world.ship) { world.setActive(world.lvlOf(fz), false); world.ship.update(clockT, fx, fz); world.indoor = world.ship.indoor(fx); world.camBlock = camBlocked; } else world.indoor = 0; world.updateCamera(fx, fz, dt); }
+    { const sp = specTarget(); const fx = sp ? sp.cx : S.me.x, fz = sp ? sp.cz : S.me.z; if (world.ship) { world.setActive(S.climb && !sp ? S.climbLvl : world.lvlOf(fz), false); world.ship.update(clockT, fx, fz); world.indoor = S.climb ? 0 : world.ship.indoor(fx); world.camBlock = camBlocked; } else world.indoor = 0; world.updateCamera(fx, fz, dt); }
     world.setVision(S.phase === 'play' && S.alive ? S.vr : 0);
     if (S.phase === 'play' || S.phase === 'lobby') updateHud(dt);
   }
@@ -494,6 +517,7 @@ function findUsable() {
   if (S.inVent) return { kind: 'ventexit' };
   for (const t of S.tasks) if (!t.done) consider('task', t.uid, taskPos(t), CONST.USE_RANGE, { t });
   if (S.alive && S.sabInfo) for (const [k, pos] of Object.entries(S.sabInfo.stations)) consider('sab', S.sabInfo.kind, pos, CONST.USE_RANGE, { station: k });
+  if (world.ship && !S.climb && S.phase === 'play') for (const po of map.portals) { if (portalInfo(po).stairs) continue; po.ends.forEach((en, i) => consider('ladder', po.id, en.pos, 1.7, { po, i, up: world.lvlOf(en.arrive[1]) > world.lvlOf(en.pos[1]) })); }
   if (S.alive && S.em > 0 && !(S.sab && critSab(S.sab.kind)) && S.phase === 'play') consider('button', 'button', map.button, CONST.BUTTON_RANGE);
   if (S.alive && S.phase === 'play') { consider('cams', 'cams', map.consoles.cams, CONST.USE_RANGE); consider('admin', 'admin', map.consoles.admin, CONST.USE_RANGE); }
   return best;
@@ -508,7 +532,7 @@ function findKillTarget() {
 }
 const findBody = () => { if (!S.alive || S.inVent) return null; for (const b of S.bodies.values()) if (dist2(S.me.x, S.me.z, b.x, b.z) <= CONST.REPORT_RANGE) return b; return null; };
 function findVent() { let best = null; for (const v of map.vents) { const d = dist2(S.me.x, S.me.z, v.pos[0], v.pos[1]); if (d <= CONST.USE_RANGE && (!best || d < best.d)) best = { v, d }; } return best && best.v; }
-const USE_LABEL = { button: 'MEETING', ventexit: 'EXIT', cams: 'CAMERAS', admin: 'ADMIN MAP' };
+const USE_LABEL = { ladder: 'CLIMB', button: 'MEETING', ventexit: 'EXIT', cams: 'CAMERAS', admin: 'ADMIN MAP' };
 
 function updateHud() {
   $('progBar').style.width = (Math.max(0, S.progress) * 100).toFixed(1) + '%'; $('progWrap').style.opacity = S.progress < 0 ? 0.35 : 1; if (S.progress < 0) $('progBar').style.width = '0%';
@@ -516,7 +540,7 @@ function updateHud() {
   S.lastRoom = roomAt(S.me.x, S.me.z); $('locTag').textContent = '📍 ' + S.lastRoom + (S.track ? (S.track.lost ? '  ·  🎯 signal lost (vent)' : '  ·  🎯 ' + CONST.COLORS[S.track.c][0] + ' in ' + roomAt(S.track.x, S.track.z) + ' (' + Math.ceil(S.track.left / 1000) + 's)') : '');
   S.use = findUsable();
   $('aUse').classList.toggle('on', !!S.use); $('aUse').classList.toggle('off', !S.use);
-  $('aUse').firstChild.textContent = S.use ? (USE_LABEL[S.use.kind] || 'USE') : 'USE';
+  $('aUse').firstChild.textContent = S.use ? (S.use.kind === 'ladder' ? (S.use.up ? 'CLIMB UP' : 'CLIMB DOWN') : (USE_LABEL[S.use.kind] || 'USE')) : 'USE';
   const body = findBody(); $('aReport').classList.toggle('off', !body);
   if (S.sub) {
     const a = $('aAbility');
@@ -711,6 +735,7 @@ function openTask(title, type, pos, opts, onDone, kind = 'task', station = 'A', 
 function doUse() {
   if (S.phase !== 'play' || S.taskOpen || S.camsOn || S.adminOn) return; const u = S.use || findUsable(); if (!u) return; sfx.click();
   if (u.kind === 'ventexit') return net.send({ t: 'vent', id: null });
+  if (u.kind === 'ladder') return startClimb(u.po, u.i);
   if (u.kind === 'button') return net.send({ t: 'button' });
   if (u.kind === 'cams') return net.send({ t: 'cams', on: true });
   if (u.kind === 'admin') return openAdmin();

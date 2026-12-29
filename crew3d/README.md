@@ -97,6 +97,7 @@ Run the rules test with `node test/sim.mjs`.
 - New map: a multi-deck pirate ship built entirely in code (no model file): Hold, Gun Deck, Main Deck, Quarterdeck and Crow's Nest, 13 rooms,
   black sails, skull flag, masts, cannons, rigging, night sea. Same rules as the station map.
 - Pick the map in the lobby (host) or in the pre-create game settings ("Map"). Decks are linked by stairs/ladders: walk onto the glowing pad.
+- Stairs: just walk onto them and your character climbs. Ladders and the rope ladder show a CLIMB UP or CLIMB DOWN button when you are close.
 - Pirate tasks (Load the Cannons, Copy the Treasure Map, Trim the Sails, Aim the Cannons, Ring the Ship's Bells, Mend the Rigging, ...).
 - Sabotages are re-themed: lanterns out, signal flags torn, powder fuse lit, ship flooding. Hatch grates are the vents.
 - Rooms below deck and the Captain's Cabin have roofs (deck planks and beams); inside them the camera drops under the roof and pulls in at walls.
