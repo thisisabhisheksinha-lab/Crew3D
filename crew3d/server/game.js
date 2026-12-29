@@ -82,7 +82,7 @@ export class Room {
     const po = this.portals.find((q) => q.id === id); if (!po) return;
     for (let i = 0; i < 2; i++) {
       const e = po.ends[i];
-      if (dist(p.x, p.z, e.pos[0], e.pos[1]) <= 1.7) {
+      if (dist(p.x, p.z, e.pos[0], e.pos[1]) <= 2.3) {
         const to = po.ends[i].arrive;   // arrive = destination when stepping on this pad
         p.x = to[0]; p.z = to[1]; p.lastPos = now; p.budget = 1; p.mv = false; p.portalAt = now + 900;
         this.send(p, { t: 'tp', x: p.x, z: p.z, fade: 1 }); return;

@@ -149,14 +149,15 @@ export function buildGalleon(world, map, nav) {
   function addRoofs() {
     const tx = tex.dark;
     for (const lvl of [0, 1, 2]) {
-      const rooms = Object.values(ROOMS).filter((r) => r.L === lvl && (lvl !== 2 || r.rects[0][0] < 5)).map((r) => [r.rects[0][0], r.rects[0][1]]).sort((a, b) => a[0] - b[0]);
       const [pa, pb] = polyX(lvl); const ceil = (lvl === 2 ? 2.6 : LEVEL_Y[lvl + 1] - LEVEL_Y[lvl]) - 0.04;
-      rooms.forEach((r, i) => {
-        const xa = i === 0 ? pa : (rooms[i - 1][1] + r[0]) / 2, xb = i === rooms.length - 1 ? (lvl === 2 ? 14.6 : pb) : (r[1] + rooms[i + 1][0]) / 2;
+      let zones;
+      if (lvl === 2) zones = [[pa, 14.6], [45.4, pb]];   // captain's cabin and the forecastle cabin; the main deck stays open to the sky
+      else { const rooms = Object.values(ROOMS).filter((r) => r.L === lvl).map((r) => [r.rects[0][0], r.rects[0][1]]).sort((a, b) => a[0] - b[0]);
+        zones = rooms.map((r, i) => [i === 0 ? pa : (rooms[i - 1][1] + r[0]) / 2, i === rooms.length - 1 ? pb : (r[1] + rooms[i + 1][0]) / 2]); }
+      zones.forEach(([xa, xb]) => {
         const sh = new THREE.Shape(), n = Math.max(2, Math.ceil((xb - xa) / 0.5)), top = [], bot = [];
         for (let k = 0; k <= n; k++) { const x = xa + (xb - xa) * k / n, w = inner(lvl, x); top.push([x, -w]); bot.push([x, w]); }
         sh.moveTo(top[0][0], top[0][1]); for (const [x, y] of top) sh.lineTo(x, y); for (let k = bot.length - 1; k >= 0; k--) sh.lineTo(bot[k][0], bot[k][1]); sh.closePath();
-        for (const p of portals) if (p.hole && p.lo.L === lvl) { const h = p.hole; if (h[0] > xa + 0.3 && h[1] < xb - 0.3) { const pa2 = new THREE.Path(); pa2.moveTo(h[0], -h[2]); pa2.lineTo(h[0], -h[3]); pa2.lineTo(h[1], -h[3]); pa2.lineTo(h[1], -h[2]); pa2.closePath(); sh.holes.push(pa2); } }
         const g = new THREE.ShapeGeometry(sh, 1); g.rotateX(-Math.PI / 2); scaleUV(g, 1 / 2.4, 1 / 2.4);
         const mat = L({ map: tx, side: THREE.DoubleSide, transparent: true, opacity: 1 }); const grp = new THREE.Group(); grp.position.y = ceil; grp.add(new THREE.Mesh(g, mat));
         const B = new Batch(); for (let x = xa + 1.2; x < xb - 0.5; x += 3.6) { const w = inner(lvl, x); box(B, 'dark', x, -0.14, 0, 0.18, 0.22, w * 2); } B.build(mats, grp);
@@ -178,7 +179,7 @@ export function buildGalleon(world, map, nav) {
     const runsFor = (r) => { const out = []; let c = 0; while (c < W) { const k = cls(c, r); if (!k) { c++; continue; } let e = c; while (e + 1 < W && cls(e + 1, r) === k) e++; out.push([c, e, k]); c = e + 1; } return out; };
     let open = new Map();
     const flush = (run, rEnd) => { const [c0, c1, k] = run.key; const rs = run.r0; const cell = nav.m.CELL; const xa = nav.cellX(c0) - cell / 2, xb = nav.cellX(c1) + cell / 2; const za = nav.cellZ(rEnd) - lvl * DZ - cell / 2, zb = nav.cellZ(rs) - lvl * DZ + cell / 2;
-      const h = k === 2 ? 1.05 : lvl === 2 ? 2.6 : WALL_H; box(B, 'wall', (xa + xb) / 2, h / 2, (za + zb) / 2, xb - xa, h, zb - za, 0, 1.6); };
+      const h = k === 2 ? 1.05 : lvl === 2 ? 2.6 : lvl <= 1 ? 2.96 : WALL_H; box(B, 'wall', (xa + xb) / 2, h / 2, (za + zb) / 2, xb - xa, h, zb - za, 0, 1.6); };
     for (let r = r0; r <= r1; r++) {
       const runs = runsFor(r), nxt = new Map();
       for (const ru of runs) { const key = ru.join(','); const o = open.get(key); if (o) { nxt.set(key, o); open.delete(key); } else nxt.set(key, { key: ru, r0: r }); }

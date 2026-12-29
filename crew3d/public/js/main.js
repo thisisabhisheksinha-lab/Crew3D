@@ -490,6 +490,7 @@ function setHudMode(mode) {
     if (id === 'aSabotage' || id === 'aKill') hide = hide || S.role !== 'imp';
     if (id === 'aVent') hide = hide || !canVentNow();
     if (id === 'aAbility') hide = hide || !ABILITY_SUBS.includes(S.sub);
+    if (id === 'aUse' && mode === 'lobby' && world.ship) hide = false;
     $(id).classList.toggle('hidden', hide);
   }
   $('ghostTag').classList.toggle('hidden', !(play && !S.alive)); $('specBtn').classList.toggle('hidden', !(play && !S.alive));  $('joy').classList.toggle('hidden', !touch);
@@ -517,7 +518,7 @@ function findUsable() {
   if (S.inVent) return { kind: 'ventexit' };
   for (const t of S.tasks) if (!t.done) consider('task', t.uid, taskPos(t), CONST.USE_RANGE, { t });
   if (S.alive && S.sabInfo) for (const [k, pos] of Object.entries(S.sabInfo.stations)) consider('sab', S.sabInfo.kind, pos, CONST.USE_RANGE, { station: k });
-  if (world.ship && !S.climb && S.phase === 'play') for (const po of map.portals) { if (portalInfo(po).stairs) continue; po.ends.forEach((en, i) => consider('ladder', po.id, en.pos, 1.7, { po, i, up: world.lvlOf(en.arrive[1]) > world.lvlOf(en.pos[1]) })); }
+  if (world.ship && !S.climb && (S.phase === 'play' || S.phase === 'lobby')) for (const po of map.portals) { if (portalInfo(po).stairs) continue; po.ends.forEach((en, i) => consider('ladder', po.id, en.pos, 2.0, { po, i, up: world.lvlOf(en.arrive[1]) > world.lvlOf(en.pos[1]) })); }
   if (S.alive && S.em > 0 && !(S.sab && critSab(S.sab.kind)) && S.phase === 'play') consider('button', 'button', map.button, CONST.BUTTON_RANGE);
   if (S.alive && S.phase === 'play') { consider('cams', 'cams', map.consoles.cams, CONST.USE_RANGE); consider('admin', 'admin', map.consoles.admin, CONST.USE_RANGE); }
   return best;
@@ -534,13 +535,14 @@ const findBody = () => { if (!S.alive || S.inVent) return null; for (const b of 
 function findVent() { let best = null; for (const v of map.vents) { const d = dist2(S.me.x, S.me.z, v.pos[0], v.pos[1]); if (d <= CONST.USE_RANGE && (!best || d < best.d)) best = { v, d }; } return best && best.v; }
 const USE_LABEL = { ladder: 'CLIMB', button: 'MEETING', ventexit: 'EXIT', cams: 'CAMERAS', admin: 'ADMIN MAP' };
 
+const useLabel = () => (S.use ? (S.use.kind === 'ladder' ? (S.use.up ? 'CLIMB UP' : 'CLIMB DOWN') : (USE_LABEL[S.use.kind] || 'USE')) : 'USE');
 function updateHud() {
   $('progBar').style.width = (Math.max(0, S.progress) * 100).toFixed(1) + '%'; $('progWrap').style.opacity = S.progress < 0 ? 0.35 : 1; if (S.progress < 0) $('progBar').style.width = '0%';
-  if (S.phase !== 'play') { S.use = null; return; }
+  if (S.phase !== 'play') { S.use = S.phase === 'lobby' && world.ship ? findUsable() : null; $('aUse').classList.toggle('hidden', !S.use); $('aUse').classList.toggle('on', !!S.use); $('aUse').classList.toggle('off', !S.use); $('aUse').firstChild.textContent = useLabel(); return; }
   S.lastRoom = roomAt(S.me.x, S.me.z); $('locTag').textContent = '📍 ' + S.lastRoom + (S.track ? (S.track.lost ? '  ·  🎯 signal lost (vent)' : '  ·  🎯 ' + CONST.COLORS[S.track.c][0] + ' in ' + roomAt(S.track.x, S.track.z) + ' (' + Math.ceil(S.track.left / 1000) + 's)') : '');
   S.use = findUsable();
   $('aUse').classList.toggle('on', !!S.use); $('aUse').classList.toggle('off', !S.use);
-  $('aUse').firstChild.textContent = S.use ? (S.use.kind === 'ladder' ? (S.use.up ? 'CLIMB UP' : 'CLIMB DOWN') : (USE_LABEL[S.use.kind] || 'USE')) : 'USE';
+  $('aUse').firstChild.textContent = useLabel();
   const body = findBody(); $('aReport').classList.toggle('off', !body);
   if (S.sub) {
     const a = $('aAbility');
@@ -733,7 +735,7 @@ function openTask(title, type, pos, opts, onDone, kind = 'task', station = 'A', 
   taskPoll = setInterval(() => { if (!api.near()) { closeTask(); toast('You moved away'); } else if (S.phase !== 'play') closeTask(); }, 250);
 }
 function doUse() {
-  if (S.phase !== 'play' || S.taskOpen || S.camsOn || S.adminOn) return; const u = S.use || findUsable(); if (!u) return; sfx.click();
+  if ((S.phase !== 'play' && !(S.phase === 'lobby' && world.ship)) || S.taskOpen || S.camsOn || S.adminOn) return; const u = S.use || findUsable(); if (!u) return; sfx.click();
   if (u.kind === 'ventexit') return net.send({ t: 'vent', id: null });
   if (u.kind === 'ladder') return startClimb(u.po, u.i);
   if (u.kind === 'button') return net.send({ t: 'button' });
